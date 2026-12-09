@@ -1,0 +1,2 @@
+# 代码格式：两空格缩进，其余沿用 fourmolu 的默认风格。CI 里用 `fourmolu --mode check` 校验。
+indentation: 2

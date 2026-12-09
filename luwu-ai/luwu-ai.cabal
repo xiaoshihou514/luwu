@@ -1,0 +1,115 @@
+cabal-version:      3.0
+name:               luwu-ai
+version:            0.1.0
+synopsis:           luwu 所需的 pi-ai 契约子集（临时包，待 baize 就绪后替换）
+description:
+  消息、模型、流事件、转录辅助函数等类型与函数，来自 @earendil-works/pi-ai。
+  这是 luwu 的临时契约层：baize（pi-ai 的 Haskell 移植）完成后应整体替换本包。
+license:            MIT
+license-file:       LICENSE
+author:             xiaoshihou514
+maintainer:         xiaoshihou@tutamail.com
+build-type:         Simple
+tested-with:        GHC ==9.6.7 || ==9.12.2
+
+-- 与仓库根目录 luwu.cabal 中的 common shared 保持一致；修改时两处同步。
+common shared
+  default-language: Haskell2010
+  default-extensions:
+    BangPatterns
+    DataKinds
+    DeriveAnyClass
+    DeriveFoldable
+    DeriveFunctor
+    DeriveGeneric
+    EmptyCase
+    DerivingStrategies
+    DisambiguateRecordFields
+    DuplicateRecordFields
+    FlexibleContexts
+    FlexibleInstances
+    GADTs
+    GeneralizedNewtypeDeriving
+    ImportQualifiedPost
+    LambdaCase
+    MultiParamTypeClasses
+    NamedFieldPuns
+    NumericUnderscores
+    OverloadedRecordDot
+    OverloadedStrings
+    RankNTypes
+    RecordWildCards
+    ScopedTypeVariables
+    StandaloneDeriving
+    TupleSections
+    TypeApplications
+    TypeFamilies
+    TypeOperators
+    ViewPatterns
+  ghc-options:
+    -Wall
+    -Wcompat
+    -Widentities
+    -Wincomplete-record-updates
+    -Wincomplete-uni-patterns
+    -Wmissing-home-modules
+    -Wpartial-fields
+    -Wredundant-constraints
+    -Wunused-imports
+    -Wunused-top-binds
+    -Wunused-local-binds
+    -Wunused-foralls
+
+library
+  import:           shared
+  hs-source-dirs:   src
+  exposed-modules:
+    Luwu.Ai
+    Luwu.Ai.Abort
+    Luwu.Ai.Content
+    Luwu.Ai.Event
+    Luwu.Ai.Http
+    Luwu.Ai.Identity
+    Luwu.Ai.Json
+    Luwu.Ai.Message
+    Luwu.Ai.Model
+    Luwu.Ai.Options
+    Luwu.Ai.Text
+    Luwu.Ai.Tool
+    Luwu.Ai.Time
+    Luwu.Ai.Usage
+  build-depends:
+    , aeson >=2.2 && <2.4
+    , async >=2.2.4 && <2.3
+    , base >=4.18 && <5
+    , bytestring >=0.11 && <0.13
+    , containers >=0.6.7 && <0.9
+    , deepseq >=1.4 && <1.6
+    , luwu-schema
+    , stm >=2.5 && <2.6
+    , text >=2.0 && <2.2
+    , time >=1.12 && <1.16
+    , unordered-containers >=0.2.19 && <0.3
+  ghc-options:      -O2
+
+test-suite test
+  import:           shared
+  type:             exitcode-stdio-1.0
+  hs-source-dirs:   test
+  main-is:          Main.hs
+  other-modules:
+    Luwu.Ai.DummySpec
+  build-tool-depends: hspec-discover:hspec-discover >=2.10
+  build-depends:
+    , aeson >=2.2 && <2.4
+    , async >=2.2.4 && <2.3
+    , base >=4.18 && <5
+    , bytestring >=0.11 && <0.13
+    , containers >=0.6.7 && <0.9
+    , hspec >=2.10 && <2.12
+    , luwu-ai
+    , luwu-schema
+    , stm >=2.5 && <2.6
+    , text >=2.0 && <2.2
+    , time >=1.12 && <1.16
+    , unordered-containers >=0.2.19 && <0.3

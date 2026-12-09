@@ -1,0 +1,4 @@
+packages: . luwu-ai luwu-schema
+
+package *
+  tests: True

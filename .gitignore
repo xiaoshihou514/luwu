@@ -1,0 +1,8 @@
+.ghc.environment.*
+dist-newstyle/
+.hiefiles/
+*.hi
+*.o
+cabal.project.local
+cabal.project.local~
+.hlint-fp*
