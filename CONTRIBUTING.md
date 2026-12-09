@@ -38,7 +38,7 @@ cabal build luwu -j2 --builddir=dist-luwu
 ## 代码风格
 
 - **格式**由 [fourmolu](https://github.com/fourmolu/fourmolu) 统一，配置见 `fourmolu.yaml`。提交前运行
-  `fourmolu --mode inplace <目录>`。
+  `scripts/format.sh`（原地格式化；也可以带文件路径只处理几个文件）；`scripts/format.sh --check` 只检查。
 - **编译警告当作错误**。默认启用的警告见各个 `.cabal` 文件里的 `common shared`，新增代码不得引入警告。
   常用的 GHC 扩展也在那里统一开启（`OverloadedRecordDot`、`DuplicateRecordFields`、`TypeApplications` 等），
   模块里不要重复声明。

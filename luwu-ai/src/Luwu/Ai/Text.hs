@@ -6,12 +6,10 @@ module Luwu.Ai.Text (
   renderSystemMessageUpdate,
 ) where
 
-import Data.Aeson.Key (toText)
-import Data.Aeson.KeyMap qualified as KeyMap
 import Data.Text (Text)
 import Data.Text qualified as T
 import Luwu.Ai.Content (TextContent (..))
-import Luwu.Ai.Message (SystemContent (..), SystemMessage (..))
+import Luwu.Ai.Message (SectionUpdates (..), SystemContent (..), SystemMessage (..))
 import Prelude
 
 -- | 系统消息内容的文本：文本块用换行连接。
@@ -20,9 +18,9 @@ systemContentText = \case
   PromptText t -> t
   PromptBlocks blocks -> T.intercalate "\n" (map text blocks)
 
--- | 系统消息的小节更新，按插入顺序：@Just@ 是替换后的文本，@Nothing@ 是删除。
+-- | 系统消息的小节更新，按给定顺序：@Just@ 是替换后的文本，@Nothing@ 是删除。
 sectionUpdates :: SystemMessage -> [(Text, Maybe Text)]
-sectionUpdates message = [(toText key, value) | (key, value) <- maybe [] KeyMap.toList message.sections]
+sectionUpdates message = maybe [] sectionEntries message.sections
 
 -- | 把系统消息渲染成完整的提示词：内容在前，其后是各个保留的小节。
 getSystemMessageText :: SystemMessage -> Text

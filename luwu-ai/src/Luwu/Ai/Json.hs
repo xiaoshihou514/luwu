@@ -63,7 +63,9 @@ import Prelude
 -- | 任意 JSON 值。
 type JsonValue = Value
 
--- | JSON 对象。aeson 的 KeyMap 保持插入顺序，与上游依赖节名顺序的行为一致。
+{- | JSON 对象。注意 aeson 的 KeyMap 不保持插入顺序（缺省实现按字典序排列），
+顺序有意义的数据（例如提示词小节）要用别的类型保存顺序。
+-}
 type JsonObject = Object
 
 -- | 单构造器记录的通用选项。

@@ -18,7 +18,7 @@ module Luwu.Ai.Message (
   -- * 系统消息
   SystemMessage (..),
   SystemContent (..),
-  SectionUpdates,
+  SectionUpdates (..),
   systemMessage,
 
   -- * 用户消息
@@ -58,10 +58,11 @@ import Data.Aeson (
   genericToJSON,
   object,
   toEncoding,
+  withObject,
   (.:),
   (.=),
  )
-import Data.Aeson.KeyMap (KeyMap)
+import Data.Aeson.Key (fromText, toText)
 import Data.Aeson.KeyMap qualified as KeyMap
 import Data.Aeson.Types (Parser)
 import Data.Text (Text)
@@ -184,8 +185,21 @@ instance FromJSON SystemContent where
   parseJSON (String t) = pure (PromptText t)
   parseJSON v = PromptBlocks <$> parseJSON v
 
--- | 提示词小节的更新：按键保持插入顺序。
-type SectionUpdates = KeyMap (Maybe Text)
+{- | 提示词小节的更新，按调用方给出的顺序渲染。@Nothing@ 表示删除该小节。
+
+顺序只保存在内存里：aeson 的 JSON 对象按键名排序，经 JSON 往返之后顺序变成按键名排序。
+-}
+newtype SectionUpdates = SectionUpdates {sectionEntries :: [(Text, Maybe Text)]}
+  deriving stock (Eq, Show)
+
+instance ToJSON SectionUpdates where
+  toJSON (SectionUpdates entries) = object [fromText name .= value | (name, value) <- entries]
+  toEncoding = toEncoding . toJSON
+
+instance FromJSON SectionUpdates where
+  parseJSON = withObject "SectionUpdates" $ \obj ->
+    SectionUpdates
+      <$> mapM (\(key, value) -> (,) (toText key) <$> parseJSON value) (KeyMap.toList obj)
 
 instance ToJSON SystemMessage where
   toJSON = recordToJSON
