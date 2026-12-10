@@ -1,4 +1,12 @@
 packages: . luwu-ai luwu-schema
 
-package *
+-- 只启用本仓库三个包的测试套件。写成 `package *` 会连依赖包的测试套件一起启用，
+-- network 这类用 configure 构建的包就会要求它自己的测试依赖。
+package luwu
+  tests: True
+
+package luwu-ai
+  tests: True
+
+package luwu-schema
   tests: True

@@ -27,7 +27,7 @@ for arg in "$@"; do
   esac
 done
 if [ -z "$files" ]; then
-  for dir in luwu-ai/src luwu-ai/test luwu-schema/src luwu-schema/test src proxy test; do
+  for dir in luwu-ai/src luwu-ai/test luwu-schema/src luwu-schema/test src proxy test example; do
     [ -d "$dir" ] && files="$files $(find "$dir" -name '*.hs')"
   done
 fi

@@ -42,6 +42,9 @@ cabal run luwu-example
 核心部分：
 
 ```haskell
+import Control.Exception (ErrorCall (..), throw)
+import Data.Text.IO qualified as TIO
+
 -- | 工具的参数。类型决定执行函数拿到什么，解码器也从它派生。
 newtype GreetParams = GreetParams {name :: Text}
   deriving stock (Eq, Show, Generic)
@@ -60,6 +63,10 @@ greetTool =
     (jsonParams greetSchema)
     (\_toolCallId params _signal _onUpdate -> pure (toolResult [mkText ("你好，" <> params.name)]))
 
+-- | 编译工具。模式是自己写的，编译失败就是编程错误。
+compiled :: AgentTool p -> SomeTool
+compiled tool = either (throw . ErrorCall . show) id (compileTool tool)
+
 main :: IO ()
 main = do
   agent <-
@@ -71,9 +78,11 @@ main = do
               , initialTools = Just [compiled greetTool]
               }
         }
-  _ <- subscribe agent \event _ -> putStrLn ("事件：" <> eventKind event)
+  _ <- subscribe agent (\event _ -> TIO.putStrLn ("事件：" <> eventKind event))
   prompt agent (TextPrompt "跟小陆打招呼" [])
 ```
+
+其余的导入与 `streamFn` 的写法见示例文件。
 
 `StreamFn` 是与提供方对话的函数，类型是 `Model -> TranscriptContext -> SimpleStreamOptions -> IO AssistantMessageEventStream`：
 给出模型与对话记录，返回一个事件流。示例里用预先写好的回答代替真实提供方；接真实模型时，把它换成
@@ -83,7 +92,7 @@ pi-ai 的移植（baize）给出的流函数，或者用 `Luwu.Proxy` 经由代�
 
 相对上游的 TypeScript，下面几处是重新设计的。
 
-### 内容按角色索引
+### 内容块按种类索引
 
 上游的消息是一个可区分联合，`UserMessage` 与 `AssistantMessage` 等的 `content` 类型各不相同，但取出来之后
 类型信息就丢了。这里用一个 GADT，三个类型参数分别说明这种内容里能不能出现图片、思考、工具调用：
@@ -180,7 +189,7 @@ data AgentError = AgentBusy Text | NoMessagesToContinueFrom | CannotContinueFrom
 
 | 模块 | 内容 |
 | --- | --- |
-| `Luwu` | 统一再导出下面除 `Runtime` 之外的全部模块 |
+| `Luwu` | 统一再导出下面除 `Runtime` 与子库里的 `Luwu.Proxy.Http` 之外的全部模块 |
 | `Luwu.Agent` | `Agent`：状态、事件订阅、提示与续跑、转向与追加队列、中止 |
 | `Luwu.Agent.Loop` | 智能体循环，以及单独运行一次工具调用的 `runToolCall` |
 | `Luwu.Agent.Config` | 循环的配置、各类钩子及其上下文 |
@@ -208,9 +217,9 @@ data AgentError = AgentBusy Text | NoMessagesToContinueFrom | CannotContinueFrom
 | `runToolCall` | `runToolCall` |
 | `streamProxy(fetch, model, context, options)` | `streamProxy :: FetchFunction -> Model -> TranscriptContext -> ProxyStreamOptions -> IO AssistantMessageEventStream` |
 | `QueueMode = "one-at-a-time" \| "all"` | `QueueMode = OneAtATime \| DrainAll` |
-| `ToolExecutionMode`、`turn.end` 的 `toolExecution` | `Sequential`、`Parallel` |
+| `ToolExecutionMode = "sequential" \| "parallel"` | `Sequential`、`Parallel` |
 | `{ action: "continue" }`、`{ action: "end" }` | `ContinueTurn`、`EndTurn` |
-| `BeforeToolCallResult`（`block`、`reason`、`terminate`），不返回即放行 | `Proceed`、`Block (Maybe Text) Bool` |
+| `BeforeToolCallResult`（`block`、`reason`、`terminate`），不返回即放行 | `Proceed`、`RewriteArguments JsonValue`、`Block (Maybe Text) Bool` |
 
 ### 与上游不一致的地方
 
@@ -221,8 +230,8 @@ data AgentError = AgentBusy Text | NoMessagesToContinueFrom | CannotContinueFrom
 - **模式引擎的边界不同**。`luwu-schema` 覆盖 draft-7 的常用关键字，但不支持 `$dynamicRef`；正则由
   regex-tdfa 执行，不支持前瞻、后顾和 `\p` 等 ECMAScript 特性；也没有运行 pi-schema 的官方测试集。
 - **系统消息分段的顺序只在内存里保留**。`SectionUpdates` 是有序关联列表；序列化成 JSON 对象之后，键是排序过的。
-- **监听器只有异步一种**。上游的监听器可以同步也可以异步，这里 `AgentListener` 返回 `IO ()`，`prompt`、
-  `waitForIdle` 会等它完成。
+- **监听器总是被等到做完**。上游的监听器可以同步，也可以返回 Promise；这里 `AgentListener` 返回 `IO ()`，
+  `prompt`、`waitForIdle` 会等所有监听器完成。
 - **没有移植的测试**：需要模拟提供方的端到端用例，以及 TypeBox 专项用例（这里用 `luwu-schema` 的构造器）。
 
 ## 测试

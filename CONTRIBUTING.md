@@ -54,7 +54,7 @@ cabal build luwu -j2 --builddir=dist-luwu
 
 - 与上游对应的类型和函数沿用上游的名字：`AgentEvent`、`runAgentLoop`、`getCurrentSystemMessage`。
   只有在上游名字与 Haskell 约定冲突时才改（例如字段 `id` 改为 `toolCallId`）。
-- TypeScript 的可选字段 `x?: T` 一律映射为 `Maybe T`，JSON 里 `Nothing` 对应字段缺省。
+- TypeScript 的可选字段 `x?: T` 一律对应 `Maybe T`，JSON 里 `Nothing` 对应字段缺省。
 - 枚举的 JSON 标签与上游字符串一致（`"toolUse"`、`"aborted"`）。
 
 ### 术语

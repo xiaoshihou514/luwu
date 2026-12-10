@@ -84,7 +84,7 @@ main = do
               , initialTools = Just [compiled greetTool]
               }
         }
-  _ <- subscribe agent \event _ -> TIO.putStrLn ("事件：" <> eventKind event)
+  _ <- subscribe agent (\event _ -> TIO.putStrLn ("事件：" <> eventKind event))
   prompt agent (TextPrompt "跟小陆打招呼" [])
   state <- agentState agent
   forM_ state.messages \message -> do

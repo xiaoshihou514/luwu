@@ -167,7 +167,7 @@ instance FromJSON PromptCache where
   parseJSON = recordParseJSON
 
 {- | 提供方为每个思考强度实际发送的值。@Just (Just v)@ 发送 @v@；@Just Nothing@ 隐藏该强度；
-某个强度没有条目时，@Off@ 到 @High@ 用提供方的默认值，@XHigh@ 与 @Max@ 只在被映射为字符串时才提供。
+某个强度没有条目时，@Off@ 到 @High@ 用提供方的默认值，@XHigh@ 与 @Max@ 只在被转成字符串时才提供。
 -}
 newtype ThinkingLevelMap = ThinkingLevelMap (Map ThinkingLevel (Maybe Text))
   deriving stock (Eq, Show)
@@ -303,7 +303,7 @@ data Model = Model
   , reasoning :: Bool
   -- ^ 是否支持思考。
   , thinkingLevelMap :: Maybe ThinkingLevelMap
-  -- ^ 思考强度到提供方私有取值的映射。
+  -- ^ 思考强度与提供方私有取值的对应关系。
   , promptCache :: Maybe PromptCache
   -- ^ 各保留档次的提示词缓存寿命；提供方的缓存行为未知时没有。
   , contextWindow :: Int

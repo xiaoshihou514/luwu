@@ -75,7 +75,7 @@ instance FromJSON Attribution where
   parseJSON Null = pure NoAttribution
   parseJSON value = Attribution <$> parseJSON value
 
--- | 请求归属于哪个应用。各接口适配器把这些字段映射为各自的标头。
+-- | 请求归属于哪个应用。各接口适配器把这些字段转成各自的标头。
 data ClientAttribution = ClientAttribution
   { name :: Text
   -- ^ 应用名：OpenRouter 的应用标题，NVIDIA 的调用来源（首字母大写），OpenCode 的客户端名。
