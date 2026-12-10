@@ -1,0 +1,58 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+# 同一分支上新的提交取消尚未开始的旧运行。
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: "GHC ${{ matrix.ghc }}"
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        ghc: ["9.12.2", "9.6.7"]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: haskell-actions/setup@v2
+        id: setup
+        with:
+          ghc-version: ${{ matrix.ghc }}
+          cabal-update: true
+
+      - name: 缓存 cabal store
+        uses: actions/cache@v4
+        with:
+          path: ${{ steps.setup.outputs.cabal-store }}
+          key: ${{ runner.os }}-ghc-${{ matrix.ghc }}-${{ hashFiles('**/*.cabal', 'cabal.project') }}
+          restore-keys: |
+            ${{ runner.os }}-ghc-${{ matrix.ghc }}-
+
+      - name: 构建
+        run: cabal build all -j2
+
+      - name: 测试
+        run: cabal test all
+
+  format:
+    name: 格式
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 安装 fourmolu
+        run: |
+          curl -sSfL https://github.com/fourmolu/fourmolu/releases/download/v0.21.1.0/fourmolu-0.21.1.0-linux-x86_64.zip -o fourmolu.zip
+          unzip -q fourmolu.zip
+          install -m 755 fourmolu-0.21.1.0-linux-x86_64/fourmolu "$HOME/.local/bin/fourmolu"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+      - name: 检查格式
+        run: scripts/format.sh --check
