@@ -1,12 +1,19 @@
-packages: . luwu-ai luwu-schema
+packages: . luwu-ai luwu-schema luwu-baize
 index-state: 2026-12-10T07:26:53Z
+
+source-repository-package
+  type: git
+  location: https://github.com/xiaoshihou514/baize.git
+  -- 白泽 0.2.0；开发构建固定到提交，不随标签移动。
+  tag: 5715be1762a3a12ab83d2b8f2efe9a7a447eb66e
+  subdir: baize-core baize-ai
 
 -- 最新 TLS 使用的这两个 CBOR 包尚未声明支持 GHC 9.14 的 base 4.22。
 -- 只放宽这两个包对 base 的上界；待 Hackage 修订后去掉。
 if impl(ghc == 9.14.*)
   allow-newer: cborg-0.2.10.0:base, serialise-0.2.6.1:base
 
--- 只启用本仓库三个包的测试套件。写成 `package *` 会连依赖包的测试套件一起启用，
+-- 只启用本仓库的测试套件。写成 `package *` 会连依赖包的测试套件一起启用，
 -- network 这类用 configure 构建的包就会要求它自己的测试依赖。
 -- 本仓库开发时将警告视为错误，发布包不受此设置影响。
 package luwu
@@ -18,5 +25,9 @@ package luwu-ai
   ghc-options: -Werror
 
 package luwu-schema
+  tests: True
+  ghc-options: -Werror
+
+package luwu-baize
   tests: True
   ghc-options: -Werror

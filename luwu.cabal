@@ -1,6 +1,6 @@
 cabal-version:      3.0
 name:               luwu
-version:            0.1.0
+version:            0.2.0
 synopsis:           通用智能体循环：由 pi-agent-core 移植的 Haskell 实现
 description:
   陆吾（luwu）是 @earendil-works/pi-agent-core 的 Haskell 移植：
@@ -62,8 +62,8 @@ library
     , base >=4.20 && <5
     , bytestring >=0.11 && <0.13
     , containers >=0.6.7 && <0.9
-    , luwu-ai ^>=0.1.0
-    , luwu-schema ^>=0.1.0
+    , luwu-ai ^>=0.2.0
+    , luwu-schema ^>=0.2.0
     , stm >=2.5 && <2.6
     , text >=2.0 && <2.2
 
@@ -86,7 +86,7 @@ library proxy
     , http-client-tls >=0.4 && <0.5
     , http-types >=0.12 && <0.13
     , luwu
-    , luwu-ai ^>=0.1.0
+    , luwu-ai ^>=0.2.0
     , text >=2.0 && <2.2
 
 test-suite test
@@ -111,8 +111,8 @@ test-suite test
     , http-client >=0.7.14 && <0.8
     , luwu
     , luwu:proxy
-    , luwu-ai ^>=0.1.0
-    , luwu-schema ^>=0.1.0
+    , luwu-ai ^>=0.2.0
+    , luwu-schema ^>=0.2.0
     , network >=3.1 && <4
     , text >=2.0 && <2.2
 
@@ -124,7 +124,7 @@ executable luwu-example
     , aeson >=2.2.5.1 && <2.4
     , base >=4.20 && <5
     , luwu
-    , luwu-ai ^>=0.1.0
-    , luwu-schema ^>=0.1.0
+    , luwu-ai ^>=0.2.0
+    , luwu-schema ^>=0.2.0
     , text >=2.0 && <2.2
   ghc-options:      -threaded

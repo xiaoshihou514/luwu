@@ -8,7 +8,7 @@
 #
 # fourmolu 只能从 .cabal 文件里得知已登记模块的 default-extensions；还没登记进 .cabal 的文件
 # 解析不了。所以这里把 luwu.cabal 的 common shared 一节里的语言版本和扩展经 -o -X 传给它；
-# 三个包文件里的那一节保持一致即可。
+# 其他包文件里的相同设置同步修改。
 set -eu
 cd "$(dirname "$0")/.."
 
@@ -28,7 +28,7 @@ for arg in "$@"; do
   esac
 done
 if [ -z "$files" ]; then
-  for dir in luwu-ai/src luwu-ai/test luwu-schema/src luwu-schema/test src proxy test example; do
+  for dir in luwu-ai/src luwu-ai/test luwu-schema/src luwu-schema/test luwu-baize/src luwu-baize/test luwu-baize/example src proxy test example; do
     [ -d "$dir" ] && files="$files $(find "$dir" -name '*.hs')"
   done
 fi

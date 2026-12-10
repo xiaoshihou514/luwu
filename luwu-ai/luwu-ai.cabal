@@ -1,10 +1,10 @@
 cabal-version:      3.0
 name:               luwu-ai
-version:            0.1.0
-synopsis:           luwu 所需的 pi-ai 契约子集（临时包，待 baize 就绪后替换）
+version:            0.2.0
+synopsis:           陆吾的对话、模型和流式事件类型
 description:
   消息、模型、流事件、转录辅助函数等类型与函数，来自 @earendil-works/pi-ai。
-  这是 luwu 的临时契约层：baize（pi-ai 的 Haskell 移植）完成后应整体替换本包。
+  用于陆吾智能体循环和代理协议；通过 luwu-baize 可直接使用白泽的模型和流式接口。
 category:           AI
 homepage:           https://github.com/xiaoshihou514/luwu#readme
 bug-reports:        https://github.com/xiaoshihou514/luwu/issues
@@ -70,7 +70,7 @@ library
     , base >=4.20 && <5
     , bytestring >=0.11 && <0.13
     , containers >=0.6.7 && <0.9
-    , luwu-schema ^>=0.1.0
+    , luwu-schema ^>=0.2.0
     , stm >=2.5 && <2.6
     , text >=2.0 && <2.2
     , time >=1.12 && <1.16

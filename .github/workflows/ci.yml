@@ -44,19 +44,15 @@ jobs:
 
       - name: 生成并检查源码包
         run: |
-          cabal sdist all --output-directory="$PWD/dist-release/packages"
-          mkdir -p dist-release/source/{luwu-ai,luwu-schema}
+          cabal sdist pkg:luwu pkg:luwu-ai pkg:luwu-schema pkg:luwu-baize --output-directory="$PWD/dist-release/packages"
+          mkdir -p dist-release/source/{luwu-ai,luwu-schema,luwu-baize}
           tar -xzf dist-release/packages/luwu-[0-9]*.tar.gz --strip-components=1 -C dist-release/source
           (cd dist-release/source && cabal check)
-          for package in luwu-ai luwu-schema; do
+          for package in luwu-ai luwu-schema luwu-baize; do
             tar -xzf "dist-release/packages/$package-"*.tar.gz --strip-components=1 -C "dist-release/source/$package"
             (cd "dist-release/source/$package" && cabal check)
           done
-          if [[ '${{ matrix.ghc }}' == 9.14.* ]]; then
-            cp cabal.project dist-release/source/
-          else
-            printf 'packages: . luwu-ai luwu-schema\ntests: True\n' > dist-release/source/cabal.project
-          fi
+          cp cabal.project dist-release/source/
 
       - name: 构建
         working-directory: dist-release/source
@@ -71,11 +67,11 @@ jobs:
         working-directory: dist-release/source
         run: cabal haddock all -j2
 
-      - name: 保存通过验证的 Hackage 源码包
+      - name: 保存通过验证的源码包
         if: github.event_name == 'push' && matrix.ghc == '9.14.2'
         uses: actions/upload-artifact@v7.0.2
         with:
-          name: luwu-hackage-sdist
+          name: luwu-sdist
           path: dist-release/packages/*.tar.gz
           if-no-files-found: error
 

@@ -1,0 +1,77 @@
+cabal-version:      3.0
+name:               luwu-baize
+version:            0.2.0
+synopsis:           把白泽的聊天模型与流式提供方接入陆吾
+description:
+  将白泽的模型目录、工具调用和事件流接入陆吾智能体循环，保留陆吾的对话记录与代理协议。
+category:           AI
+homepage:           https://github.com/xiaoshihou514/luwu#readme
+bug-reports:        https://github.com/xiaoshihou514/luwu/issues
+license:            MIT
+license-file:       LICENSE
+author:             xiaoshihou514
+maintainer:         xiaoshihou@tutamail.com
+build-type:         Simple
+tested-with:        GHC ==9.12.4 || ==9.14.2
+
+source-repository head
+  type:             git
+  location:         https://github.com/xiaoshihou514/luwu.git
+  subdir:           luwu-baize
+
+common shared
+  default-language: GHC2024
+  default-extensions:
+    BlockArguments
+    DuplicateRecordFields
+    OverloadedRecordDot
+    OverloadedStrings
+  ghc-options:      -Wall -Wcompat -Wmissing-home-modules -Wincomplete-record-updates
+
+library
+  import:           shared
+  hs-source-dirs:   src
+  exposed-modules:  Luwu.Baize
+  other-modules:
+    Luwu.Baize.Internal.Options
+    Luwu.Baize.Internal.Transcript
+  build-depends:
+    , aeson >=2.2.5.1 && <2.4
+    , baize-ai ^>=0.2.0
+    , baize-core ^>=0.2.0
+    , base >=4.20 && <5
+    , containers >=0.6.7 && <0.9
+    , luwu ^>=0.2.0
+    , luwu-ai ^>=0.2.0
+    , text >=2.0 && <2.2
+
+test-suite test
+  import:           shared
+  type:             exitcode-stdio-1.0
+  hs-source-dirs:   test
+  main-is:          Main.hs
+  ghc-options:      -threaded
+  build-depends:
+    , aeson >=2.2.5.1 && <2.4
+    , baize-ai ^>=0.2.0
+    , baize-core ^>=0.2.0
+    , base >=4.20 && <5
+    , hspec >=2.10 && <2.12
+    , luwu ^>=0.2.0
+    , luwu-ai ^>=0.2.0
+    , luwu-baize
+    , luwu-schema ^>=0.2.0
+    , text >=2.0 && <2.2
+
+executable luwu-baize-example
+  import:           shared
+  hs-source-dirs:   example
+  main-is:          Main.hs
+  ghc-options:      -threaded
+  build-depends:
+    , baize-ai ^>=0.2.0
+    , base >=4.20 && <5
+    , luwu ^>=0.2.0
+    , luwu-ai ^>=0.2.0
+    , luwu-baize
+    , text >=2.0 && <2.2

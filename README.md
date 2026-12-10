@@ -10,30 +10,31 @@
 
 ## 仓库结构
 
-本仓库是一个 cabal 多包项目，三个包依次依赖：
+本仓库是一个 Cabal 多包项目：
 
 | 目录 | 包 | 对应的上游 | 说明 |
 | --- | --- | --- | --- |
 | `.` | `luwu` | `packages/agent` | 本仓库的主体：智能体循环、`Agent`、代理流函数 |
-| `luwu-ai/` | `luwu-ai` | `packages/ai` 的子集 | **临时契约层**：消息、模型、流事件等类型。pi-ai 的正式移植 baize 就绪后整体替换 |
+| `luwu-ai/` | `luwu-ai` | `packages/ai` 的子集 | 智能体和代理使用的消息、模型、流事件等类型 |
 | `luwu-schema/` | `luwu-schema` | `packages/schema` | JSON Schema 的校验、强制转换与构造器 |
+| `luwu-baize/` | `luwu-baize` | — | 把[白泽](https://github.com/xiaoshihou514/baize)的模型、认证和流式请求接入陆吾；只使用代理或自定义流时不必依赖此包 |
 
 代理的 HTTP 传输（依赖 `http-client-tls`）是 `luwu` 的子库 `luwu:proxy`。核心库不直接依赖 TLS。
 
-## 通过 Git 引入 0.1.0
+## 通过 Git 引入 0.2.0
 
-陆吾 `0.1.0` 从 [Git 标签 `v0.1.0`](https://github.com/xiaoshihou514/luwu/tree/v0.1.0) 分发。把下面一段加到你项目的 `cabal.project`，保留原有的 `packages` 字段。`.` 指仓库根目录的 `luwu` 包，另外两个目录是它的本地依赖：
+陆吾 `0.2.0` 从 [Git 标签 `v0.2.0`](https://github.com/xiaoshihou514/luwu/tree/v0.2.0) 分发。把下面一段加到你项目的 `cabal.project`，保留原有的 `packages` 字段。`.` 指仓库根目录的 `luwu` 包：
 
 ```cabal
 source-repository-package
   type: git
   location: https://github.com/xiaoshihou514/luwu.git
-  tag: v0.1.0
+  tag: v0.2.0
   subdir: . luwu-ai luwu-schema
 ```
 
-在你项目的 `.cabal` 文件中添加 `build-depends: luwu ^>=0.1.0`，然后运行 `cabal update` 和 `cabal build`。
-如果要直接导入 `Luwu.Proxy.Http`，也声明 `luwu:proxy ^>=0.1.0`；直接导入 `luwu-ai` 或 `luwu-schema` 的模块时，同样需要声明对应的包。
+在你项目的 `.cabal` 文件中添加 `build-depends: luwu ^>=0.2.0`，然后运行 `cabal update` 和 `cabal build`。
+如果要直接导入 `Luwu.Proxy.Http`，也声明 `luwu:proxy ^>=0.2.0`；直接导入 `luwu-ai` 或 `luwu-schema` 的模块时，同样需要声明对应的包。
 需要锁定到具体提交时，可把 `tag` 的值换成该标签所指提交的完整哈希。
 
 推荐 GHC 9.12.4，无需额外的项目设置。使用 GHC 9.14 时，TLS 所需的
@@ -44,6 +45,45 @@ source-repository-package
 if impl(ghc == 9.14.*)
   allow-newer: cborg-0.2.10.0:base, serialise-0.2.6.1:base
 ```
+
+## 用白泽驱动智能体
+
+把上文陆吾条目的 `subdir` 改为 `. luwu-ai luwu-schema luwu-baize`，再在同一个 `cabal.project` 中加入：
+
+```cabal
+source-repository-package
+  type: git
+  location: https://github.com/xiaoshihou514/baize.git
+  tag: v0.2.0
+  subdir: baize-core baize-ai
+```
+
+在应用的 `build-depends` 中声明 `luwu`、`luwu-baize` 和 `baize-ai`；直接导入陆吾消息模块时再声明 `luwu-ai`。用白泽查模型，用 `toLuwuModel` 设置陆吾的初始模型，把 `streamWithBaize models` 传给 `defaultOptions` 即可：
+
+```haskell
+{-# LANGUAGE OverloadedStrings #-}
+
+import Baize.AI qualified as Baize
+import Luwu qualified as L
+import Luwu.Baize (streamWithBaize, toLuwuModel)
+
+main :: IO ()
+main = do
+  models <- Baize.builtinModels Baize.defaultCreateModelsOptions
+  selected <- Baize.getModel models "anthropic" "claude-sonnet-4-6"
+  model <- maybe (fail "白泽目录中没有这个聊天模型") pure selected
+  agent <- L.newAgent (L.defaultOptions (streamWithBaize models))
+    { L.initialState = L.emptyInitialState { L.initialModel = Just (toLuwuModel model) } }
+  L.prompt agent (L.TextPrompt "用一句中文打招呼。" [])
+```
+
+完整示例见 [`luwu-baize/example/Main.hs`](luwu-baize/example/Main.hs)。从仓库运行 `cabal run luwu-baize-example` 会向 Anthropic 发送真实请求，需先按白泽说明设置认证，例如 `ANTHROPIC_API_KEY`。测试使用内存提供方，不访问模型服务。
+
+两边不必共用同一种记录才能一起工作：陆吾仍持有对话、工具执行和代理协议，白泽仍负责带接口类型的模型、认证和传输。转换层会保留内容块、实时事件、工具调用及其结果，并把中止转发给白泽。模型的真实请求配置以白泽目录为准；要修改提供方地址或接口选项，应修改白泽侧的模型。旧的陆吾 HTTP 注入与 JSON 遥测跨度没有可直接对应的白泽接口，此接入会明确报错，不会静默忽略。
+
+白泽返回延迟响应时，陆吾会收到终止状态与句柄；接入层不自动轮询。
+
+两个库的默认语言均为 `GHC2024`。用户自己的默认扩展仍由应用的包配置决定；记录字段没有改名，从两边直接导入同名类型时建议用限定导入。
 
 ## 从仓库构建与测试
 
@@ -108,9 +148,7 @@ main = do
 
 其余的导入与 `streamFn` 的写法见示例文件。
 
-`StreamFn` 是与提供方对话的函数，类型是 `Model -> TranscriptContext -> SimpleStreamOptions -> IO AssistantMessageEventStream`：
-给出模型与对话记录，返回一个事件流。示例里用预先写好的回答代替真实提供方；接真实模型时，把它换成
-pi-ai 的移植（baize）给出的流函数，或者用 `Luwu.Proxy` 经由代理服务器转发。
+`StreamFn` 给定模型、对话记录和请求选项，返回助手消息的事件流。示例里用预先写好的回答代替真实提供方；接真实模型时，可以用 `Luwu.Baize.streamWithBaize`，也可以用 `Luwu.Proxy` 经由代理服务器转发。
 
 ## 类型上的设计
 
@@ -231,7 +269,7 @@ data AgentError = AgentBusy Text | NoMessagesToContinueFrom | CannotContinueFrom
 
 | 模块 | 内容 |
 | --- | --- |
-| `Luwu` | 统一再导出下面除 `Runtime` 与子库里的 `Luwu.Proxy.Http` 之外的全部模块 |
+| `Luwu` | 统一再导出核心入口；运行时工具、HTTP 子库与白泽接入包需单独导入 |
 | `Luwu.Agent` | `Agent`：状态、事件订阅、提示与续跑、转向与追加队列、中止 |
 | `Luwu.Agent.Loop` | 智能体循环，以及单独运行一次工具调用的 `runToolCall` |
 | `Luwu.Agent.Config` | 循环的配置、各类钩子及其上下文 |
@@ -241,6 +279,7 @@ data AgentError = AgentBusy Text | NoMessagesToContinueFrom | CannotContinueFrom
 | `Luwu.Agent.Runtime` | 供上面各模块共用的异常与并发小工具 |
 | `Luwu.Proxy` | 经由代理服务器的流函数，传输由调用方注入 |
 | `Luwu.Proxy.Http`（子库 `luwu:proxy`） | 基于 http-client 的传输，`httpFetch`、`streamProxyHttp` |
+| `Luwu.Baize`（包 `luwu-baize`） | `streamWithBaize` 和 `toLuwuModel`，可直接接白泽目录与流式提供方 |
 
 ## 与上游的对照
 
@@ -274,7 +313,7 @@ data AgentError = AgentBusy Text | NoMessagesToContinueFrom | CannotContinueFrom
 - **系统消息分段的顺序只在内存里保留**。`SectionUpdates` 是有序关联列表；序列化成 JSON 对象之后，键是排序过的。
 - **监听器总是被等到做完**。上游的监听器可以同步，也可以返回 Promise；这里 `AgentListener` 返回 `IO ()`，
   `prompt`、`waitForIdle` 会等所有监听器完成。
-- **没有移植的测试**：需要模拟提供方的端到端用例，以及 TypeBox 专项用例（这里用 `luwu-schema` 的构造器）。
+- **没有完整移植的测试**：上游的提供方端到端用例，以及 TypeBox 专项用例（这里用 `luwu-schema` 的构造器）。白泽接入另有独立的内存提供方测试。
 
 ## 测试
 
@@ -287,5 +326,6 @@ cabal test all
 | `luwu` | 智能体循环、有状态智能体、并发与中止、代理及 HTTP 传输 |
 | `luwu-ai` | 事件流、流式 JSON 解析、JSON 修补、对话记录的重放与规范化 |
 | `luwu-schema` | 构造器、校验器 |
+| `luwu-baize` | 真实接入路径上的模型查找、流式反馈、工具调用及中止 |
 
 参与开发见[贡献指南](https://github.com/xiaoshihou514/luwu/blob/main/CONTRIBUTING.md)，版本变化见[更新日志](CHANGELOG.md)。

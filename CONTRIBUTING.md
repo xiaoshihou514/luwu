@@ -8,8 +8,9 @@
 | 目录 | 包 | 对应的上游包 | 说明 |
 | --- | --- | --- | --- |
 | `.` | `luwu` | `packages/agent`（pi-agent-core） | 本仓库的主体：智能体循环、有状态的 Agent、代理流函数 |
-| `luwu-ai/` | `luwu-ai` | `packages/ai`（pi-ai）的子集 | **临时契约层**：luwu 需要的消息、模型、流事件等类型。baize（pi-ai 的正式移植）就绪后整体替换 |
+| `luwu-ai/` | `luwu-ai` | `packages/ai`（pi-ai）的子集 | 智能体与代理使用的消息、模型和流事件 |
 | `luwu-schema/` | `luwu-schema` | `packages/schema`（pi-schema） | JSON Schema 校验、强制转换与构造器 |
+| `luwu-baize/` | `luwu-baize` | — | 白泽聊天模型、认证和请求流的接入层 |
 
 `luwu` 依赖 `luwu-ai`，`luwu-ai` 依赖 `luwu-schema`。模块统一在 `Luwu.*` 命名空间下，
 按概念分模块（例如 `Luwu.Ai.Message`、`Luwu.Schema.Compiler`），大体与上游的源文件一一对应。
@@ -18,10 +19,10 @@
 
 ## 构建与测试
 
-需要 GHC 9.6 或 9.12、cabal 3.0 以上。
+用 GHC 9.14.2 或 9.12.4，Cabal 3.18.2.0。默认语言为 `GHC2024`。
 
 ```sh
-cabal build all          # 构建三个包
+cabal build all          # 构建仓库内的包
 cabal test all           # 运行全部测试
 cabal build luwu-ai      # 只构建一个包（会先构建它依赖的本地包）
 cabal test luwu-schema   # 只跑一个包的测试
@@ -42,8 +43,7 @@ cabal build luwu -j2 --builddir=dist-luwu
 - **编译警告当作错误**。默认启用的警告见各个 `.cabal` 文件里的 `common shared`，新增代码不得引入警告。
   常用的 GHC 扩展也在那里统一开启（`OverloadedRecordDot`、`DuplicateRecordFields`、`TypeApplications` 等），
   模块里不要重复声明。
-- **同时兼容 GHC 9.6 与 9.12**。较新的 Prelude 多导出了一些函数（例如 `foldl'`）：显式导入它在 9.6 下必需，
-  在 9.12 下又成了多余导入。这类函数一律用限定名（`import Data.List qualified as List`，写作 `List.foldl'`）。
+- **同时兼容 GHC 9.12 与 9.14**。面向两个版本编译，不在共享入口添加仅较新版本支持的接口。
 - **注释用中文**，标识符用英文。每个导出的类型、函数、类都有一行 `-- |` 文档注释，说明它是什么或保证什么；
   行内注释只解释不显然的原因（代价、竞态、既定规则），不解释下一行代码在做什么。
 - **不留占位代码**：没有 `undefined`、`TODO`、凑数的定义，也没有为了压住未使用导入警告而写的函数。
