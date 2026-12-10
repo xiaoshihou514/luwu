@@ -5,12 +5,20 @@ synopsis:           luwu 所需的 pi-ai 契约子集（临时包，待 baize �
 description:
   消息、模型、流事件、转录辅助函数等类型与函数，来自 @earendil-works/pi-ai。
   这是 luwu 的临时契约层：baize（pi-ai 的 Haskell 移植）完成后应整体替换本包。
+category:           AI
+homepage:           https://github.com/xiaoshihou514/luwu#readme
+bug-reports:        https://github.com/xiaoshihou514/luwu/issues
 license:            MIT
 license-file:       LICENSE
 author:             xiaoshihou514
 maintainer:         xiaoshihou@tutamail.com
 build-type:         Simple
 tested-with:        GHC ==9.12.4 || ==9.14.2
+
+source-repository head
+  type:             git
+  location:         https://github.com/xiaoshihou514/luwu.git
+  subdir:           luwu-ai
 
 -- 与仓库根目录 luwu.cabal 中的 common shared 保持一致；修改时两处同步。
 common shared
@@ -22,7 +30,6 @@ common shared
     OverloadedStrings
   ghc-options:
     -Wall
-    -Werror
     -Wcompat
     -Widentities
     -Wincomplete-record-updates
@@ -63,12 +70,11 @@ library
     , base >=4.20 && <5
     , bytestring >=0.11 && <0.13
     , containers >=0.6.7 && <0.9
-    , luwu-schema
+    , luwu-schema ^>=0.1.0
     , stm >=2.5 && <2.6
     , text >=2.0 && <2.2
     , time >=1.12 && <1.16
     , vector >=0.13 && <0.14
-  ghc-options:      -O2
 
 test-suite test
   import:           shared

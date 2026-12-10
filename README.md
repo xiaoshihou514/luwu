@@ -18,9 +18,24 @@
 | `luwu-ai/` | `luwu-ai` | `packages/ai` 的子集 | **临时契约层**：消息、模型、流事件等类型。pi-ai 的正式移植 baize 就绪后整体替换 |
 | `luwu-schema/` | `luwu-schema` | `packages/schema` | JSON Schema 的校验、强制转换与构造器 |
 
-代理的 HTTP 传输（依赖 `http-client-tls`）是 `luwu` 的子库 `luwu:proxy`，不随核心库安装。
+代理的 HTTP 传输（依赖 `http-client-tls`）是 `luwu` 的子库 `luwu:proxy`。核心库不直接依赖 TLS。
 
 ## 安装
+
+在自己的包中使用时，运行 `cabal update`，然后在 `build-depends` 中添加 `luwu ^>=0.1.0`。
+如果需要 `Luwu.Proxy.Http`，再添加 `luwu:proxy ^>=0.1.0`。Cabal 会解析所需的 `luwu-ai` 和 `luwu-schema`；
+如需直接导入它们的模块，请把相应的包也列入 `build-depends`。
+
+使用 Hackage 上的 0.1.0 时，推荐 GHC 9.12.4，无需额外的项目设置。使用 GHC 9.14 时，TLS 所需的
+`cborg` 和 `serialise` 仍未在 Hackage 声明支持 `base-4.22`。Cabal 求解时会检查公开的代理子库，即使
+只依赖 `luwu` 的核心库，也要在你自己的 `cabal.project` 中加入这两条针对具体版本的例外：
+
+```cabal
+if impl(ghc == 9.14.*)
+  allow-newer: cborg-0.2.10.0:base, serialise-0.2.6.1:base
+```
+
+从仓库构建与测试：
 
 ```sh
 git clone https://github.com/xiaoshihou514/luwu
@@ -29,10 +44,6 @@ cabal update
 cabal build all
 cabal test all
 ```
-
-在别的项目里使用：把本仓库的三个包加进自己的 `packages:`，然后依赖 `luwu`（需要 HTTP 传输时再加上 `luwu:proxy`）。
-若使用代理，请沿用本仓库 `cabal.project` 中证书库的最低版本；用 GHC 9.14 时，还需要其中针对
-`cborg` 和 `serialise` 两个已发布版本的 `base` 上界例外。仅使用核心库不需要这些 TLS 依赖。
 
 ## 快速开始
 
@@ -267,4 +278,4 @@ cabal test all
 | `luwu-ai` | 事件流、流式 JSON 解析、JSON 修补、对话记录的重放与规范化 |
 | `luwu-schema` | 构造器、校验器 |
 
-参与开发见 [CONTRIBUTING.md](CONTRIBUTING.md)，版本变化见 [CHANGELOG.md](CHANGELOG.md)。
+参与开发见[贡献指南](https://github.com/xiaoshihou514/luwu/blob/main/CONTRIBUTING.md)，版本变化见[更新日志](CHANGELOG.md)。

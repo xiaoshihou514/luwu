@@ -5,12 +5,20 @@ synopsis:           JSON Schema 校验（draft 2020-12 与 7），由 pi-schema 
 description:
   @earendil-works/pi-schema 的 Haskell 移植：把 JSON Schema 编译为纯函数校验器，
   带错误解释与面向模型输出的宽松强制转换。
+category:           JSON
+homepage:           https://github.com/xiaoshihou514/luwu#readme
+bug-reports:        https://github.com/xiaoshihou514/luwu/issues
 license:            MIT
 license-file:       LICENSE
 author:             xiaoshihou514
 maintainer:         xiaoshihou@tutamail.com
 build-type:         Simple
 tested-with:        GHC ==9.12.4 || ==9.14.2
+
+source-repository head
+  type:             git
+  location:         https://github.com/xiaoshihou514/luwu.git
+  subdir:           luwu-schema
 
 -- 与仓库根目录 luwu.cabal 中的 common shared 保持一致；修改时两处同步。
 common shared
@@ -22,7 +30,6 @@ common shared
     OverloadedStrings
   ghc-options:
     -Wall
-    -Werror
     -Wcompat
     -Widentities
     -Wincomplete-record-updates
@@ -55,7 +62,6 @@ library
     , scientific >=0.3.7 && <0.4
     , text >=2.0 && <2.2
     , vector >=0.13 && <0.14
-  ghc-options:      -O2
 
 test-suite test
   import:           shared

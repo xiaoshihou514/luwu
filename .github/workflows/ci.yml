@@ -42,11 +42,42 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-ghc-${{ matrix.ghc }}-
 
+      - name: 生成并检查源码包
+        run: |
+          cabal sdist all --output-directory="$PWD/dist-release/packages"
+          mkdir -p dist-release/source/{luwu-ai,luwu-schema}
+          tar -xzf dist-release/packages/luwu-[0-9]*.tar.gz --strip-components=1 -C dist-release/source
+          (cd dist-release/source && cabal check)
+          for package in luwu-ai luwu-schema; do
+            tar -xzf "dist-release/packages/$package-"*.tar.gz --strip-components=1 -C "dist-release/source/$package"
+            (cd "dist-release/source/$package" && cabal check)
+          done
+          if [[ '${{ matrix.ghc }}' == 9.14.* ]]; then
+            cp cabal.project dist-release/source/
+          else
+            printf 'packages: . luwu-ai luwu-schema\ntests: True\n' > dist-release/source/cabal.project
+          fi
+
       - name: 构建
-        run: cabal build all -j2
+        working-directory: dist-release/source
+        run: cabal build all -j2 --ghc-options=-Werror
 
       - name: 测试
-        run: cabal test all -j2
+        working-directory: dist-release/source
+        run: cabal test all -j2 --ghc-options=-Werror --test-show-details=direct
+
+      - name: 构建 Haddock 文档
+        if: matrix.ghc == '9.14.2'
+        working-directory: dist-release/source
+        run: cabal haddock all -j2
+
+      - name: 保存通过验证的 Hackage 源码包
+        if: github.event_name == 'push' && matrix.ghc == '9.14.2'
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: luwu-hackage-sdist
+          path: dist-release/packages/*.tar.gz
+          if-no-files-found: error
 
       # 测试或项目本身编译失败时，已经构建好的外部依赖仍可供下次使用。
       - name: 保存 Cabal 依赖缓存
