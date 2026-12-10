@@ -852,9 +852,10 @@ spec = do
       readIORef updates `shouldReturn` [partial]
 
     it "afterToolCall 覆盖出错标记时，结局与结果的标记一致" $ do
-      let callOptions =
+      let markError = AfterToolCallResult Nothing Nothing Nothing (Just True) Nothing Nothing
+          callOptions =
             (optionsWith [someTool echoTool])
-              { Luwu.Agent.Loop.afterToolCall = Just (\_ _ -> pure (Just noOverrides{Luwu.Agent.Config.isError = Just True}))
+              { Luwu.Agent.Loop.afterToolCall = Just (\_ _ -> pure (Just markError))
               }
       outcome <- runToolCall (call "echo" (withValue "a")) callOptions
       (outcome.outcomeIsError, outcome.outcomeResult.isError) `shouldBe` (True, True)
