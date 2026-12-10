@@ -26,7 +26,7 @@ import Luwu.Ai.Model (Model (..), ThinkingLevel (..))
 import Luwu.Ai.Options (SimpleStreamOptions (..))
 import Luwu.Ai.Time (Milliseconds (..), Timestamp (..))
 import Luwu.Ai.Tool (Tool (..), ToolReference (..))
-import Luwu.Ai.Transcript (Context (..), normalizeContext)
+import Luwu.Ai.Transcript (Context (..), TranscriptContext (messages), normalizeContext)
 import Luwu.Ai.Usage (Usage (..), emptyUsage)
 import Luwu.Schema.Builders (Property (..), arr, defaultArrOptions, defaultObjectOptions, defaultStrOptions, obj, str)
 import Luwu.TestSupport
@@ -40,6 +40,11 @@ callsFor calls =
       [ Done ToolUse (assistantWith (Completed ToolUse) [toolCallOf callId name arguments | (callId, name, arguments) <- calls])
       ]
   ]
+
+-- | 提供方收到的对话记录里，用户消息的文字。
+userTextsOf :: TranscriptContext -> [Text]
+userTextsOf transcript =
+  [text | MUser user <- transcript.messages, UserText text <- [user.userContent]]
 
 -- | 一条正常的文本响应。
 replies :: Text -> [IO AssistantMessageEventStream]
@@ -555,38 +560,74 @@ spec = do
         requestCountOf responses `shouldReturn` 2
         readIORef queue `shouldReturn` []
 
-    it "prepareRequest 在每次请求之前替换上下文、模型与思考强度；替换对之后的请求也生效" $ do
-      seen <- newIORef []
-      let otherModel = mockModel{Luwu.Ai.Model.modelId = "other"}
-          replaced = AgentContext{messages = [userOf "replacement"], tools = []}
+    it "prepareRequest 在排队的消息都进入对话之后、第一次请求之前被调用，并能替换请求的状态" $ do
+      let steeringMessage = userOf "steering" :: Message ()
+      steering <- newIORef [steeringMessage]
+      completed <- newIORef []
+      let replacementModel = mockModel{Luwu.Ai.Model.modelId = "replacement", Luwu.Ai.Model.modelName = "replacement"}
           config =
             defaultLoopConfig
-              { prepareRequest =
+              { getSteeringMessages = Just (drainFrom steering)
+              , prepareRequest =
                   Just
                     ( \requestContext _ -> do
-                        modifyIORef' seen (requestContext.currentModel :)
+                        done <- readIORef completed
+                        unless (steeringMessage `elem` done) (throwIO (ErrorCall "转向消息还没有发出"))
+                        unless (steeringMessage `elem` requestContext.currentContext.messages) (throwIO (ErrorCall "转向消息不在对话记录里"))
                         pure
                           ( Just
                               noRequestUpdate
-                                { Luwu.Agent.Config.requestContext = Just replaced
-                                , Luwu.Agent.Config.requestModel = Just otherModel
+                                { Luwu.Agent.Config.requestContext =
+                                    Just requestContext.currentContext{Luwu.Agent.Config.messages = [userOf "canonical projection"]}
+                                , Luwu.Agent.Config.requestModel = Just replacementModel
                                 , Luwu.Agent.Config.requestThinkingLevel = Just High
                                 }
                           )
                     )
               }
-      followUps <- newIORef [userOf "later"]
-      responses <- scripted (replies "one" <> replies "two")
-      _ <-
-        runOnce
-          config{getFollowUpMessages = Just (drainFrom followUps)}
-          []
-          [userOf "go"]
-          responses
-      map (\model -> model.modelId) . reverse <$> readIORef seen `shouldReturn` ["mock", "other"]
-      map (\model -> model.modelId) <$> modelsOf responses `shouldReturn` ["other", "other"]
-      contextsOf responses `shouldReturn` [[userOf "replacement"], [userOf "replacement"]]
-      map (\options -> options.reasoning) <$> optionsOf responses `shouldReturn` [Just High, Just High]
+          sink event = case event of
+            MessageEnd message -> modifyIORef' completed (message :)
+            _ -> pure ()
+      responses <- scripted (replies "done")
+      produced <- runAgentLoop [userOf "prompt"] AgentContext{messages = [], tools = []} config sink Nothing responses.scriptedFn
+      map roleOf produced `shouldBe` ["user", "user", "assistant"]
+      models <- modelsOf responses
+      map (\model -> model.modelId) models `shouldBe` ["replacement"]
+      contextsOf responses `shouldReturn` [[userOf "canonical projection"]]
+      map (\options -> options.reasoning) <$> optionsOf responses `shouldReturn` [Just High]
+
+    it "prepareRequest 之后不再轮询转向消息" $ do
+      queued <- newIORef []
+      includedLateSteering <- newIORef []
+      preparations <- newIORef (0 :: Int)
+      polls <- newIORef (0 :: Int)
+      let lateSteering = userOf "late steering" :: Message ()
+          config =
+            defaultLoopConfig
+              { getSteeringMessages =
+                  Just
+                    ( do
+                        modifyIORef' polls (+ 1)
+                        drainFrom queued
+                    )
+              , prepareRequest =
+                  Just
+                    ( \_ _ -> do
+                        count <- readIORef preparations
+                        writeIORef preparations (count + 1)
+                        when (count == 0) (writeIORef queued [lateSteering])
+                        pure Nothing
+                    )
+              }
+          streamFn _model providerContext _options = do
+            modifyIORef' includedLateSteering (("late steering" `elem` userTextsOf providerContext) :)
+            doneWith (assistantOf [mkText "done"])
+      stream <- agentLoop [userOf "run"] AgentContext{messages = [], tools = []} config Nothing streamFn
+      _ <- streamToList stream
+      reverse <$> readIORef includedLateSteering `shouldReturn` [False, True]
+      readIORef preparations `shouldReturn` 2
+      -- 启动时、这一轮结束后、以及自然停下之前的最后一次检查。
+      readIORef polls `shouldReturn` 3
 
     it "prepareNextTurn 的返回值在下一轮开始前替换状态；准备期间排入的转向消息被拾起" $ do
       steering <- newIORef []

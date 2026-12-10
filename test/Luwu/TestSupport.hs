@@ -25,8 +25,11 @@ module Luwu.TestSupport (
   contextsOf,
   modelsOf,
   optionsOf,
+  gatedResponse,
 ) where
 
+import Control.Concurrent.Async (async)
+import Control.Concurrent.MVar (MVar, readMVar)
 import Control.Exception (ErrorCall (..), throw, throwIO)
 import Data.Aeson (FromJSON (..), Key, Value (..))
 import Data.Aeson.KeyMap qualified as KeyMap
@@ -117,6 +120,18 @@ doneWith message = streamOf [Done Stop message]
 -- | 直接以这条消息失败结束的流。
 failsWith :: ErrorReason -> AssistantMessage -> IO AssistantMessageEventStream
 failsWith reason message = streamOf [Error reason message]
+
+{- | 流式响应：先发出 @start@，等闸门放开之后才以给定的文字正常结束。
+
+用来把运行卡在生成途中：放闸之前，运行一定还没有结束。
+-}
+gatedResponse :: MVar () -> Text -> IO AssistantMessageEventStream
+gatedResponse gate finalText = do
+  stream <- newAssistantMessageEventStream
+  push stream (Start (assistantOf [mkText "par"]))
+  -- 等待放在后台线程里：流函数必须先把流交出去，start 事件才会被处理。
+  _ <- async (readMVar gate >> push stream (Done Stop (assistantOf [mkText finalText])))
+  pure stream
 
 -- | 按脚本回答的流函数：第 n 次请求用第 n 个回答，并记下每次收到的对话记录与选项。
 data Scripted c = Scripted

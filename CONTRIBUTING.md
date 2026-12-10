@@ -81,8 +81,18 @@ cabal build luwu -j2 --builddir=dist-luwu
 - 测试框架是 hspec，文件放在各包的 `test/` 下，命名为 `*Spec.hs`，由 hspec-discover 自动发现
   （`Spec.hs` 这个名字本身**不会**被发现）。一个源模块对应一个测试文件。
 - 上游测试在 `pi-upstream/packages/*/test/`，逐条移植；用例名可以直接用中文重述上游的描述。
-- 涉及并发的用例用 `MVar`、`async` 写确定性的同步，不用 `threadDelay` 碰运气。
+- 涉及并发的用例用 `MVar`、`async` 写确定性的同步，不用 `threadDelay` 碰运气；需要把运行卡在生成途中时，
+  用 `Luwu.TestSupport` 里的 `gatedResponse`。事件监听器在事件分发线程里执行：里面不要阻塞等待，
+  只放一次的信号用 `tryPutMVar`（同一个事件在一次运行里可能触发多次）。
+- 不是用例的辅助代码放在 `test/Luwu/TestSupport.hs`（模型、消息、按脚本回答的流函数、请求的观察），
+  不会被发现，需要在 `luwu.cabal` 的 `other-modules` 里登记。
 - 测试里不用真实的提供方接口、密钥或付费词元。
+
+## 示例与文档
+
+- `example/Main.hs` 是随包编译的可执行程序 `luwu-example`。README 的代码摘自它：改了公开接口，
+  两处一起改，保证 README 里的代码能编译。
+- 公开的类型、函数有增删改名时，更新 README 的对照表与 `CHANGELOG.md`。
 
 ## 提交
 

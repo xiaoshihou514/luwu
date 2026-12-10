@@ -1,10 +1,9 @@
 module Luwu.Agent.AgentSpec (spec) where
 
-import Control.Concurrent (threadDelay)
 import Control.Concurrent.Async (async, poll, wait)
 import Control.Concurrent.MVar
 import Control.Exception (ErrorCall (..), throwIO, try)
-import Control.Monad (forM_, void)
+import Control.Monad (forM_, void, when)
 import Data.Aeson (Value)
 import Data.IORef
 import Data.Maybe (isNothing)
@@ -71,14 +70,6 @@ userTextOf _ = ""
 -- | 助手消息里的文字。
 textsOf :: AssistantMessage -> [Text]
 textsOf message = [block.text | TextBlock block <- message.assistantContent]
-
--- | 流式响应：先发出 start 与一个部分消息，再在 @delay@ 微秒后以给定的文字结束。
-slowResponse :: Int -> Text -> IO AssistantMessageEventStream
-slowResponse delay finalText = do
-  stream <- newAssistantMessageEventStream
-  push stream (Start (assistantOf [mkText "par"]))
-  _ <- async (threadDelay delay >> push stream (Done Stop (assistantOf [mkText finalText])))
-  pure stream
 
 -- | 从不调用的流函数。
 unusedStream :: StreamFn
@@ -168,24 +159,19 @@ spec = do
       [text | MAssistant message <- state.messages, text <- textsOf message] `shouldBe` ["Hi there!"]
 
     it "流式生成期间，状态标记为正在处理并带有部分消息" $ do
-      (agent, _) <- newAgentWith [slowResponse 50000 "final"]
+      gate <- newEmptyMVar
+      (agent, _) <- newAgentWith [gatedResponse gate "final"]
       started <- newEmptyMVar
-      snapshots <- newIORef []
       _ <- subscribe agent \event _ -> case event of
-        MessageStart (MAssistant _) -> do
-          putMVar started ()
-          snapshot <- agentState agent
-          modifyIORef' snapshots ((snapshot.isStreaming, snapshot.streamingMessage) :)
+        MessageStart (MAssistant _) -> void (tryPutMVar started ())
         _ -> pure ()
       run <- async (prompt agent (TextPrompt "Hello" []))
       readMVar started
-      threadDelay 10000
-      observed <- reverse <$> readIORef snapshots
-      case observed of
-        ((streaming, partial) : _) -> do
-          streaming `shouldBe` True
-          [text | Just (MAssistant message) <- [partial], text <- textsOf message] `shouldBe` ["par"]
-        [] -> expectationFailure "没有收到 message_start"
+      -- 流停在闸门上，完成之前状态不会变。
+      snapshot <- agentState agent
+      snapshot.isStreaming `shouldBe` True
+      [text | Just (MAssistant message) <- [snapshot.streamingMessage], text <- textsOf message] `shouldBe` ["par"]
+      putMVar gate ()
       wait run
       final <- agentState agent
       final.isStreaming `shouldBe` False
@@ -272,8 +258,11 @@ spec = do
               _ -> doneWith (assistantOf [mkText "next"])
       agent <- newAgent (defaultOptions respond) :: IO (Agent ())
       seen <- recordKinds agent
+      started <- newEmptyMVar
+      _ <- subscribe agent \event _ -> when (eventKind event == "message_start") (void (tryPutMVar started ()))
       run <- async (prompt agent (TextPrompt "Hello" []))
-      threadDelay 20000
+      -- 流函数已经登记了中止回调，流停在那里等着被中止。
+      readMVar started
       abort agent
       wait run
       kindsSeen seen
@@ -305,9 +294,13 @@ spec = do
 
   describe "正忙时" $ do
     it "再次提示、续跑或重置都会被拒绝，运行照常完成" $ do
-      (agent, _) <- newAgentWith [slowResponse 50000 "done"]
+      gate <- newEmptyMVar
+      (agent, _) <- newAgentWith [gatedResponse gate "done"]
+      started <- newEmptyMVar
+      _ <- subscribe agent \event _ -> when (eventKind event == "message_start") (void (tryPutMVar started ()))
       run <- async (prompt agent (TextPrompt "Hello" []))
-      threadDelay 10000
+      -- 流函数卡在闸门上，运行一定还在进行。
+      readMVar started
       second <- try (prompt agent (TextPrompt "again" []))
       continueAttempt <- try (continueRun agent)
       resetAttempt <- try (reset agent)
@@ -320,6 +313,7 @@ spec = do
         `shouldSatisfy` either (busy "Agent is already processing. Wait for completion before continuing.") (const False)
       (resetAttempt :: Either AgentError ())
         `shouldSatisfy` either (busy "Agent is already processing. Wait for completion before resetting.") (const False)
+      putMVar gate ()
       wait run
       rolesInState agent `shouldReturn` ["user", "assistant"]
       state <- agentState agent

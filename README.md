@@ -1,0 +1,240 @@
+# 陆吾（luwu）
+
+[`@earendil-works/pi-agent-core`](https://github.com/earendil-works/pi) 的 Haskell 移植：一个带工具执行与事件流的
+智能体循环，以及建立在它之上的有状态的 `Agent`。除了把功能搬过来，还针对 Haskell 的类型系统重新设计了
+核心类型：能在编译期排除的状态，不留到运行期判断。
+
+- **上游版本**：`pi-agent-core` 1.9.0
+- **编译器**：GHC 9.6 或 9.12，cabal 3.0 以上
+- **许可**：MIT（保留上游的版权声明）
+
+## 仓库结构
+
+本仓库是一个 cabal 多包项目，三个包依次依赖：
+
+| 目录 | 包 | 对应的上游 | 说明 |
+| --- | --- | --- | --- |
+| `.` | `luwu` | `packages/agent` | 本仓库的主体：智能体循环、`Agent`、代理流函数 |
+| `luwu-ai/` | `luwu-ai` | `packages/ai` 的子集 | **临时契约层**：消息、模型、流事件等类型。pi-ai 的正式移植 baize 就绪后整体替换 |
+| `luwu-schema/` | `luwu-schema` | `packages/schema` | JSON Schema 的校验、强制转换与构造器 |
+
+代理的 HTTP 传输（依赖 `http-client-tls`）是 `luwu` 的子库 `luwu:proxy`，不随核心库安装。
+
+## 安装
+
+```sh
+git clone https://github.com/xiaoshihou514/luwu
+cd luwu
+cabal build all
+cabal test all
+```
+
+在别的项目里使用：把本仓库加为 `cabal.project` 里的 `packages:`，然后依赖 `luwu`（需要 HTTP 传输时再加上 `luwu:proxy`）。
+
+## 快速开始
+
+完整程序见 [`example/Main.hs`](example/Main.hs)，编译后运行：
+
+```sh
+cabal run luwu-example
+```
+
+核心部分：
+
+```haskell
+-- | 工具的参数。类型决定执行函数拿到什么，解码器也从它派生。
+newtype GreetParams = GreetParams {name :: Text}
+  deriving stock (Eq, Show, Generic)
+  deriving anyclass (FromJSON)
+
+-- | 参数的 JSON Schema，交给模型的工具声明由它生成。
+greetSchema :: Value
+greetSchema = obj [("name", Required (str defaultStrOptions))] defaultObjectOptions
+
+-- | 工具：名字、描述、参数模式与执行函数绑在一起。
+greetTool :: AgentTool GreetParams
+greetTool =
+  agentTool
+    "greet"
+    "按名字打招呼"
+    (jsonParams greetSchema)
+    (\_toolCallId params _signal _onUpdate -> pure (toolResult [mkText ("你好，" <> params.name)]))
+
+main :: IO ()
+main = do
+  agent <-
+    newAgent
+      (defaultOptions streamFn)              -- streamFn :: StreamFn，见下文
+        { initialState =
+            emptyInitialState
+              { initialSystemPrompt = Just "你是一个简洁的助手。"
+              , initialTools = Just [compiled greetTool]
+              }
+        }
+  _ <- subscribe agent \event _ -> putStrLn ("事件：" <> eventKind event)
+  prompt agent (TextPrompt "跟小陆打招呼" [])
+```
+
+`StreamFn` 是与提供方对话的函数，类型是 `Model -> TranscriptContext -> SimpleStreamOptions -> IO AssistantMessageEventStream`：
+给出模型与对话记录，返回一个事件流。示例里用预先写好的回答代替真实提供方；接真实模型时，把它换成
+pi-ai 的移植（baize）给出的流函数，或者用 `Luwu.Proxy` 经由代理服务器转发。
+
+## 类型上的设计
+
+相对上游的 TypeScript，下面几处是重新设计的。
+
+### 内容按角色索引
+
+上游的消息是一个可区分联合，`UserMessage` 与 `AssistantMessage` 等的 `content` 类型各不相同，但取出来之后
+类型信息就丢了。这里用一个 GADT，三个类型参数分别说明这种内容里能不能出现图片、思考、工具调用：
+
+```haskell
+data Content (image :: Bool) (thinking :: Bool) (toolCall :: Bool) where
+  TextBlock     :: TextContent     -> Content i t c
+  ImageBlock    :: ImageContent    -> Content 'True t c
+  ThinkingBlock :: ThinkingContent -> Content i 'True c
+  ToolCallBlock :: ToolCall        -> Content i t 'True
+```
+
+用户消息的内容是 `UserContent = Content 'True 'False 'False`，助手消息的内容是
+`AssistantContent = Content 'False 'True 'True`：工具调用和思考只能出现在助手消息里，用户消息里放不进去，
+也不用在运行期过滤。`ImageBlock` 的类型参数是 `'True t c`，所以凡是接受 `Content 'True …` 的函数
+一定处理了图片。
+
+### 消息的类型参数
+
+```haskell
+data Message c = MUser UserMessage | MAssistant AssistantMessage | MSystem SystemMessage
+               | MToolResult ToolResultMessage | MCustom c
+```
+
+`c` 是应用自己的消息类型。`PlainMessage = Message Void` 是只能装标准消息的对话记录，`toPlain` 是唯一的
+出口：自定义消息在这里被转换或丢弃，之后交给模型的内容一定是标准消息。`Void` 保证 `MCustom` 在
+`PlainMessage` 里构造不出来。
+
+### 停止原因
+
+上游是 `StopReason = "stop" | "length" | "toolUse" | "aborted" | "error"`，以及一个只用来显示的 `"pending"`。
+这里把"有没有结束"放进类型：
+
+```haskell
+data StopReason = Pending | Completed DoneReason | Failed ErrorReason
+```
+
+正在流式生成的部分消息是 `Pending`，结束之后要么 `Completed`，要么 `Failed`。判断一次响应是否让循环停下，
+就是对这个类型做一次模式匹配。
+
+### 工具
+
+```haskell
+data Params p = Params { paramsSchema :: JsonValue, paramsDecode :: JsonValue -> Either Text p }
+
+data AgentTool p = AgentTool
+  { name, label, description :: Text
+  , params :: Params p
+  , execute :: Text -> p -> AbortSignal -> ToolUpdate -> IO ToolResult   -- …等
+  }
+
+data SomeTool = forall p. SomeTool (AgentTool p) CoercingValidator
+
+data Prepared p = Prepared
+  { preparedTool :: AgentTool p
+  , preparedCall :: ToolCall
+  , preparedArguments :: JsonValue    -- 强制转换并通过模式校验的参数
+  }
+```
+
+`p` 是参数类型。`Params p` 把 JSON Schema 与解码器绑在一起（`jsonParams`、`paramsWithSchema`、`anyParams`），
+执行函数拿到的 `p` 由它从通过校验的 JSON 解码而来，不必再写"运行期检查 + 断言"。
+
+一批工具的类型各不相同，放进同一个列表时用 `compileTool :: AgentTool p -> Either CompileError SomeTool`
+擦掉参数类型。模式在 `compileTool` 里编译，模式有问题当场报告，而不是等到第一次调用。`SomeTool` 带着
+编译出来的校验器，`prepare` 用它把模型给出的原始 JSON 变成 `SomePrepared`：没有通过校验的参数走不到
+`execute`，类型只在真正执行时恢复。
+
+### 事件与钩子
+
+事件是位置参数的代数数据类型，例如 `ToolExecutionEnd callId toolName result isError durationMs`；
+`eventKind` 给出与上游一致的类型名（`"tool_execution_end"`），便于对照日志和测试。
+
+钩子的返回值也都是代数数据类型，不返回结构松散的对象：
+
+| 钩子 | 返回 | 含义 |
+| --- | --- | --- |
+| `beforeToolCall` | `Proceed`、`RewriteArguments …`、`Block …` | 放行、改写参数、拦截 |
+| `afterToolCall` | `Maybe AfterToolCallResult` | 替换结果的部分字段，或要求停下 |
+| `finishTurn` | `Maybe AgentTurnDecision`（`ContinueTurn`、`EndTurn`） | 再请求一次，或就此结束 |
+
+### 错误
+
+`Agent` 的操作用类型化的错误报告，不抛字符串：
+
+```haskell
+data AgentError = AgentBusy Text | NoMessagesToContinueFrom | CannotContinueFromAssistant
+```
+
+循环内部的失败（模型报错、被中止、工具抛出异常）不向外抛，而是成为一条停止原因为 `Failed` 的助手消息，
+并照常发出 `turn_end` 与 `agent_end`。
+
+## 模块
+
+| 模块 | 内容 |
+| --- | --- |
+| `Luwu` | 统一再导出下面除 `Runtime` 之外的全部模块 |
+| `Luwu.Agent` | `Agent`：状态、事件订阅、提示与续跑、转向与追加队列、中止 |
+| `Luwu.Agent.Loop` | 智能体循环，以及单独运行一次工具调用的 `runToolCall` |
+| `Luwu.Agent.Config` | 循环的配置、各类钩子及其上下文 |
+| `Luwu.Agent.Tool` | 类型化的工具、参数模式、校验与执行 |
+| `Luwu.Agent.Event` | 智能体事件 |
+| `Luwu.Agent.State` | 智能体的状态与初始状态 |
+| `Luwu.Agent.Runtime` | 供上面各模块共用的异常与并发小工具 |
+| `Luwu.Proxy` | 经由代理服务器的流函数，传输由调用方注入 |
+| `Luwu.Proxy.Http`（子库 `luwu:proxy`） | 基于 http-client 的传输，`httpFetch`、`streamProxyHttp` |
+
+## 与上游的对照
+
+名字沿用上游；只有与 Haskell 的约定冲突时才改。
+
+| 上游 | 这里 |
+| --- | --- |
+| `new Agent(options)` | `newAgent :: AgentOptions c -> IO (Agent c)` |
+| `agent.prompt(text \| message \| messages)` | `prompt :: Agent c -> Prompt c -> IO ()`，`Prompt` 是 `TextPrompt`、`SingleMessage`、`MessageBatch` |
+| `agent.continue()` | `continueRun` |
+| `agent.steer(m)`、`agent.followUp(m)` | `steer`、`followUp` |
+| `agent.abort()`、`agent.waitForIdle()`、`agent.reset()` | `abort`、`waitForIdle`、`reset` |
+| `agent.subscribe(listener)` | `subscribe :: Agent c -> AgentListener c -> IO (IO ())`，返回撤销订阅的动作 |
+| `agent.state`、各 setter | `agentState`、`setModel`、`setTools`、`setThinkingLevel`、… |
+| `agentLoop`、`agentLoopContinue` | 同名，外加带事件回调的 `runAgentLoop`、`runAgentLoopContinue` |
+| `runToolCall` | `runToolCall` |
+| `streamProxy(fetch, model, context, options)` | `streamProxy :: FetchFunction -> Model -> TranscriptContext -> ProxyStreamOptions -> IO AssistantMessageEventStream` |
+| `QueueMode = "one-at-a-time" \| "all"` | `QueueMode = OneAtATime \| DrainAll` |
+| `ToolExecutionMode`、`turn.end` 的 `toolExecution` | `Sequential`、`Parallel` |
+| `{ action: "continue" }`、`{ action: "end" }` | `ContinueTurn`、`EndTurn` |
+| `BeforeToolCallResult`（`block`、`reason`、`terminate`），不返回即放行 | `Proceed`、`Block (Maybe Text) Bool` |
+
+### 与上游不一致的地方
+
+- **没有全局缺省流函数**。上游的 `setDefaultStreamFn` 与 `streamFn` 配置项被去掉，流函数必须显式传给
+  `defaultOptions`（之后可以用 `setStreamFunction` 替换）。
+- **`beforeToolCall` 改写参数的方式不同**。上游的钩子可以直接就地修改 `ctx.args`，改写后的参数不再校验；
+  Haskell 里没有就地修改，钩子改为返回 `RewriteArguments JsonValue`，同样不再校验。
+- **模式引擎的边界不同**。`luwu-schema` 覆盖 draft-7 的常用关键字，但不支持 `$dynamicRef`；正则由
+  regex-tdfa 执行，不支持前瞻、后顾和 `\p` 等 ECMAScript 特性；也没有运行 pi-schema 的官方测试集。
+- **系统消息分段的顺序只在内存里保留**。`SectionUpdates` 是有序关联列表；序列化成 JSON 对象之后，键是排序过的。
+- **监听器只有异步一种**。上游的监听器可以同步也可以异步，这里 `AgentListener` 返回 `IO ()`，`prompt`、
+  `waitForIdle` 会等它完成。
+- **没有移植的测试**：需要模拟提供方的端到端用例，以及 TypeBox 专项用例（这里用 `luwu-schema` 的构造器）。
+
+## 测试
+
+```sh
+cabal test all
+```
+
+| 包 | 用例数 | 内容 |
+| --- | --- | --- |
+| `luwu` | 85 | 智能体循环 42（`agent-loop.test.ts`）、`Agent` 23（`agent.test.ts`）、代理 10（`proxy.test.ts`）、HTTP 传输 10 |
+| `luwu-ai` | 71 | 事件流、流式 JSON 解析、JSON 修补、对话记录的重放与规范化 |
+| `luwu-schema` | 45 | 构造器、校验器 |
+
+参与开发见 [CONTRIBUTING.md](CONTRIBUTING.md)，版本变化见 [CHANGELOG.md](CHANGELOG.md)。
