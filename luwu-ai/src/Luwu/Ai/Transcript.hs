@@ -43,6 +43,7 @@ module Luwu.Ai.Transcript (
 import Control.Monad (guard)
 import Data.Aeson (FromJSON (..), ToJSON (..), Value (..), withObject, (.:?))
 import Data.Aeson.KeyMap qualified as KeyMap
+import Data.List qualified as List
 import Data.Maybe (fromMaybe, isJust, listToMaybe, mapMaybe)
 import Data.Set qualified as Set
 import Data.Text (Text)
@@ -142,12 +143,12 @@ withoutInitialSystemMessage = \case
 
 -- | 按顺序应用对话记录里的每一次工具变化之后，当前可用的工具。保持首次声明的顺序。
 getCurrentTools :: (HasSystemMessage m) => [m] -> [Tool]
-getCurrentTools = foldl' apply [] . mapMaybe asSystemMessage
+getCurrentTools = List.foldl' apply [] . mapMaybe asSystemMessage
  where
   apply tools message =
-    foldl' (flip (setBy (\tool -> tool.name))) removed (fromMaybe [] message.toolsAdded)
+    List.foldl' (flip (setBy (\tool -> tool.name))) removed (fromMaybe [] message.toolsAdded)
    where
-    removed = foldl' (flip forget) tools (fromMaybe [] message.toolsRemoved)
+    removed = List.foldl' (flip forget) tools (fromMaybe [] message.toolsRemoved)
   forget reference = filter (\tool -> tool.name /= reference.name)
 
 {- | 把全部系统消息重放成开头的系统消息，给出当前的提示词与工具集。
@@ -167,7 +168,7 @@ getCurrentSystemMessage messages = case mapMaybe asSystemMessage messages of
         , timestamp = first.timestamp
         }
  where
-  Replay{promptParts, liveSections} = foldl' replay emptyReplay systemMessages
+  Replay{promptParts, liveSections} = List.foldl' replay emptyReplay systemMessages
   systemMessages = mapMaybe asSystemMessage messages
   tools = getCurrentTools systemMessages
 
@@ -187,7 +188,7 @@ replay :: Replay -> SystemMessage -> Replay
 replay Replay{promptParts, liveSections} message =
   Replay
     { promptParts = if T.null text then promptParts else text : promptParts
-    , liveSections = foldl' applySection liveSections (sectionUpdates message)
+    , liveSections = List.foldl' applySection liveSections (sectionUpdates message)
     }
  where
   text = systemContentText message.systemContent
@@ -267,8 +268,8 @@ lastDeclared name = foldl (\found tool -> if tool.name == name then Just tool el
 -- | 对话记录的工具状态引用过的全部定义，按首次声明的顺序；同名工具取最后一次的声明。
 getDeclaredTools :: (HasSystemMessage m) => [m] -> [Tool]
 getDeclaredTools =
-  foldl'
-    (\declared message -> foldl' (flip (setBy (\tool -> tool.name))) declared (fromMaybe [] message.toolsAdded))
+  List.foldl'
+    (\declared message -> List.foldl' (flip (setBy (\tool -> tool.name))) declared (fromMaybe [] message.toolsAdded))
     []
     . mapMaybe asSystemMessage
 
@@ -323,10 +324,10 @@ resolveTranscriptTools support messages = case support of
 -}
 findLastNonAdditiveToolChange :: [SystemMessage] -> Int
 findLastNonAdditiveToolChange =
-  fst . foldl' step (-1, Set.empty) . zip [0 ..]
+  fst . List.foldl' step (-1, Set.empty) . zip [0 ..]
  where
   step (lastIndex, declared) (index, message) =
-    foldl' (declare index) (afterRemoval, declared) (fromMaybe [] message.toolsAdded)
+    List.foldl' (declare index) (afterRemoval, declared) (fromMaybe [] message.toolsAdded)
    where
     -- 带移除的消息本身就是非追加式的变更。
     afterRemoval = if null (fromMaybe [] message.toolsRemoved) then lastIndex else index

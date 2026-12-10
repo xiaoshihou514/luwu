@@ -38,6 +38,7 @@ import Data.Aeson.Key (Key, fromText, toText)
 import Data.Aeson.KeyMap (KeyMap)
 import Data.Aeson.KeyMap qualified as KeyMap
 import Data.List (nub)
+import Data.List qualified as List
 import Data.Map (Map)
 import Data.Map qualified as Map
 import Data.Maybe (fromMaybe)
@@ -226,7 +227,7 @@ unescapeToken = T.replace "~1" "/" . T.replace "~0" "~"
 -- | 按 JSON Pointer 在文档里取值。
 pointerInto :: JsonSchema -> Text -> Maybe JsonSchema
 pointerInto document fragment =
-  foldl' step (Just document) (map unescapeToken (T.splitOn "/" (T.drop 1 fragment)))
+  List.foldl' step (Just document) (map unescapeToken (T.splitOn "/" (T.drop 1 fragment)))
  where
   step (Just (Object obj)) token = field (fromText token) obj
   step (Just (Array vector)) token

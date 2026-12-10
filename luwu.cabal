@@ -24,7 +24,6 @@ common shared
     DeriveFoldable
     DeriveFunctor
     DeriveGeneric
-    EmptyCase
     DerivingStrategies
     DisambiguateRecordFields
     DuplicateRecordFields
@@ -50,6 +49,7 @@ common shared
     ViewPatterns
   ghc-options:
     -Wall
+    -Werror
     -Wcompat
     -Widentities
     -Wincomplete-record-updates

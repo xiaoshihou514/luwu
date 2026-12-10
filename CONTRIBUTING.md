@@ -42,6 +42,8 @@ cabal build luwu -j2 --builddir=dist-luwu
 - **编译警告当作错误**。默认启用的警告见各个 `.cabal` 文件里的 `common shared`，新增代码不得引入警告。
   常用的 GHC 扩展也在那里统一开启（`OverloadedRecordDot`、`DuplicateRecordFields`、`TypeApplications` 等），
   模块里不要重复声明。
+- **同时兼容 GHC 9.6 与 9.12**。较新的 Prelude 多导出了一些函数（例如 `foldl'`）：显式导入它在 9.6 下必需，
+  在 9.12 下又成了多余导入。这类函数一律用限定名（`import Data.List qualified as List`，写作 `List.foldl'`）。
 - **注释用中文**，标识符用英文。每个导出的类型、函数、类都有一行 `-- |` 文档注释，说明它是什么或保证什么；
   行内注释只解释不显然的原因（代价、竞态、既定规则），不解释下一行代码在做什么。
 - **不留占位代码**：没有 `undefined`、`TODO`、凑数的定义，也没有为了压住未使用导入警告而写的函数。

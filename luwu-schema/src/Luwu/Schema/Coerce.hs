@@ -19,6 +19,7 @@ import Data.Aeson (Value (..), decodeStrictText)
 import Data.Aeson.Key (Key, toText)
 import Data.Aeson.KeyMap (KeyMap)
 import Data.Aeson.KeyMap qualified as KeyMap
+import Data.List qualified as List
 import Data.Maybe (fromMaybe, mapMaybe)
 import Data.Scientific qualified as Scientific
 import Data.Text (Text)
@@ -83,7 +84,7 @@ convert engine schema value = case schema of
     | Just branches <- branchesOf obj ->
         convertThroughBranches engine schema branches value
     | Just (Array members) <- field "allOf" obj ->
-        foldl' (\current item -> convert engine item current) value (Vector.toList members)
+        List.foldl' (\current item -> convert engine item current) value (Vector.toList members)
     -- 第二遍只看单一的 type；类型数组留给第三遍。
     | Just (String declared) <- field "type" obj ->
         convertByType engine obj [declared] value
