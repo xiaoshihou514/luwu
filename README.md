@@ -20,13 +20,23 @@
 
 代理的 HTTP 传输（依赖 `http-client-tls`）是 `luwu` 的子库 `luwu:proxy`。核心库不直接依赖 TLS。
 
-## 安装
+## 通过 Git 引入 0.1.0
 
-在自己的包中使用时，运行 `cabal update`，然后在 `build-depends` 中添加 `luwu ^>=0.1.0`。
-如果需要 `Luwu.Proxy.Http`，再添加 `luwu:proxy ^>=0.1.0`。Cabal 会解析所需的 `luwu-ai` 和 `luwu-schema`；
-如需直接导入它们的模块，请把相应的包也列入 `build-depends`。
+陆吾 `0.1.0` 从 [Git 标签 `v0.1.0`](https://github.com/xiaoshihou514/luwu/tree/v0.1.0) 分发。把下面一段加到你项目的 `cabal.project`，保留原有的 `packages` 字段。`.` 指仓库根目录的 `luwu` 包，另外两个目录是它的本地依赖：
 
-使用 Hackage 上的 0.1.0 时，推荐 GHC 9.12.4，无需额外的项目设置。使用 GHC 9.14 时，TLS 所需的
+```cabal
+source-repository-package
+  type: git
+  location: https://github.com/xiaoshihou514/luwu.git
+  tag: v0.1.0
+  subdir: . luwu-ai luwu-schema
+```
+
+在你项目的 `.cabal` 文件中添加 `build-depends: luwu ^>=0.1.0`，然后运行 `cabal update` 和 `cabal build`。
+如果要直接导入 `Luwu.Proxy.Http`，也声明 `luwu:proxy ^>=0.1.0`；直接导入 `luwu-ai` 或 `luwu-schema` 的模块时，同样需要声明对应的包。
+需要锁定到具体提交时，可把 `tag` 的值换成该标签所指提交的完整哈希。
+
+推荐 GHC 9.12.4，无需额外的项目设置。使用 GHC 9.14 时，TLS 所需的
 `cborg` 和 `serialise` 仍未在 Hackage 声明支持 `base-4.22`。Cabal 求解时会检查公开的代理子库，即使
 只依赖 `luwu` 的核心库，也要在你自己的 `cabal.project` 中加入这两条针对具体版本的例外：
 
@@ -35,7 +45,7 @@ if impl(ghc == 9.14.*)
   allow-newer: cborg-0.2.10.0:base, serialise-0.2.6.1:base
 ```
 
-从仓库构建与测试：
+## 从仓库构建与测试
 
 ```sh
 git clone https://github.com/xiaoshihou514/luwu
