@@ -242,7 +242,7 @@ cabal test all
 
 | 包 | 用例数 | 内容 |
 | --- | --- | --- |
-| `luwu` | 85 | 智能体循环 42（`agent-loop.test.ts`）、`Agent` 23（`agent.test.ts`）、代理 10（`proxy.test.ts`）、HTTP 传输 10 |
+| `luwu` | 94 | 智能体循环 42（`agent-loop.test.ts`）、`Agent` 32（`agent.test.ts`）、代理 10（`proxy.test.ts`）、HTTP 传输 10 |
 | `luwu-ai` | 71 | 事件流、流式 JSON 解析、JSON 修补、对话记录的重放与规范化 |
 | `luwu-schema` | 45 | 构造器、校验器 |
 

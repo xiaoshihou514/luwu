@@ -4,7 +4,7 @@ import Control.Concurrent.Async (async, poll, wait)
 import Control.Concurrent.MVar
 import Control.Exception (ErrorCall (..), throwIO, try)
 import Control.Monad (forM_, void, when)
-import Data.Aeson (Value)
+import Data.Aeson (Value, object, (.=))
 import Data.IORef
 import Data.Maybe (isNothing)
 import Data.Set qualified as Set
@@ -26,7 +26,9 @@ import Luwu.Ai.Json (emptyObject)
 import Luwu.Ai.Message
 import Luwu.Ai.Model (ThinkingLevel (..))
 import Luwu.Ai.Options (SimpleStreamOptions (..))
+import Luwu.Ai.Time (Timestamp (..))
 import Luwu.Ai.Tool (Tool (..), ToolReference (..))
+import Luwu.Ai.Transcript (TranscriptContext (messages), getCurrentSystemMessage)
 import Luwu.TestSupport
 import Test.Hspec
 import Prelude
@@ -78,6 +80,10 @@ unusedStream _model _context _options = throwIO (ErrorCall "Unexpected stream ca
 -- | 一个最简单的工具：接受任何参数，返回固定文字。
 plainTool :: Text -> AgentTool Value
 plainTool name = agentTool name name anyParams (\_ _ _ _ -> pure (toolResult [mkText name]))
+
+isSystemMessage :: Message c -> Bool
+isSystemMessage MSystem{} = True
+isSystemMessage _ = False
 
 spec :: Spec
 spec = do
@@ -445,6 +451,70 @@ spec = do
             other -> expectationFailure ("期望五条消息，实际是 " ++ show (length other))
         other -> expectationFailure ("期望两次请求，实际是 " ++ show (length other))
 
+    it "工具变化并入待发的系统消息，而不是另插一条" $ do
+      let pendingSystem =
+            MSystem
+              SystemMessage
+                { systemContent = PromptText ""
+                , sections = Just (SectionUpdates [("skills", Just "<skills>x</skills>")])
+                , toolsAdded = Nothing
+                , toolsRemoved = Nothing
+                , timestamp = Timestamp 1
+                }
+      responses <- scripted [doneWith (assistantOf [mkText "done"])]
+      agent <-
+        newAgent
+          ((defaultOptions responses.scriptedFn){initialState = emptyInitialState{initialSystemPrompt = Just "You are helpful."}}) ::
+          IO (Agent ())
+      setTools agent [someTool (plainTool "echo")]
+      prompt agent (MessageBatch [pendingSystem :: Message (), userOf "hi"])
+      state <- agentState agent
+      case state.messages of
+        [_initial, MSystem merged, MUser _, MAssistant _] -> do
+          merged.sections `shouldBe` Just (SectionUpdates [("skills", Just "<skills>x</skills>")])
+          (map (\declaration -> declaration.name) <$> merged.toolsAdded) `shouldBe` Just ["echo"]
+          merged.toolsRemoved `shouldBe` Nothing
+        other -> expectationFailure ("期望四条消息，实际是 " ++ show (length other))
+      contexts <- contextsOf responses
+      case contexts of
+        [request] -> length (filter isSystemMessage request) `shouldBe` 2
+        other -> expectationFailure ("期望一次请求，实际是 " ++ show (length other))
+
+    it "待发的工具声明被改写成与可执行工具集一致" $ do
+      -- 待发的消息声称加上 second、去掉 first，但可执行的工具集仍然是 first：以可执行的工具集为准。
+      let pendingSystem =
+            MSystem
+              SystemMessage
+                { systemContent = PromptText ""
+                , sections = Just (SectionUpdates [("note", Just "<note>x</note>")])
+                , toolsAdded = Just [someToolDeclaration (someTool (plainTool "second"))]
+                , toolsRemoved = Just [ToolReference "first"]
+                , timestamp = Timestamp 1
+                }
+      responses <- scripted [doneWith (assistantOf [mkText "done"])]
+      agent <-
+        newAgent
+          ( (defaultOptions responses.scriptedFn)
+              { initialState =
+                  emptyInitialState
+                    { initialSystemPrompt = Just "You are helpful."
+                    , initialTools = Just [someTool (plainTool "first")]
+                    }
+              }
+          ) ::
+          IO (Agent ())
+      prompt agent (MessageBatch [pendingSystem :: Message (), userOf "hi"])
+      state <- agentState agent
+      case state.messages of
+        [_initial, MSystem rewritten, _user, _assistant] -> do
+          rewritten.toolsAdded `shouldBe` Nothing
+          rewritten.toolsRemoved `shouldBe` Nothing
+          rewritten.sections `shouldBe` Just (SectionUpdates [("note", Just "<note>x</note>")])
+        other -> expectationFailure ("期望四条消息，实际是 " ++ show (length other))
+      case getCurrentSystemMessage state.messages of
+        Just current -> (map (\declaration -> declaration.name) <$> current.toolsAdded) `shouldBe` Just ["first"]
+        Nothing -> expectationFailure "对话记录里没有系统消息"
+
     it "工具结算之后的进度报告被忽略" $ do
       lateReport <- newIORef Nothing
       let tool =
@@ -474,3 +544,125 @@ spec = do
       kinds `shouldSatisfy` not . elem "tool_execution_update"
       -- 工具自己报告的进度在结算之前发出，照常交付。
       rolesInState agent `shouldReturn` ["system", "user", "assistant", "toolResult", "assistant"]
+
+  describe "钩子与选项的转发" $ do
+    it "finishTurn 经 Agent 的设置转发时，带着当前运行的中止信号与这一轮的上下文" $ do
+      seen <- newIORef Nothing
+      let noopCall = mkToolCall (Content.toolCall "tool-1" "noop" emptyObject)
+      responses <-
+        scripted
+          [doneWith (assistantWith (Completed ToolUse) [noopCall]), doneWith (assistantOf [mkText "should not run"])]
+      agent <-
+        newAgent
+          ( (defaultOptions responses.scriptedFn)
+              { initialState = emptyInitialState{initialTools = Just [someTool (plainTool "noop")]}
+              }
+          ) ::
+          IO (Agent ())
+      setFinishTurn
+        agent
+        ( Just
+            ( \turnContext signal -> do
+                aborted <- Signal.isAborted signal
+                writeIORef seen (Just (aborted, map roleOfMessage turnContext.context.messages))
+                pure (Just EndTurn)
+            )
+        )
+      prompt agent (TextPrompt "start" [])
+      observed <- readIORef seen
+      case observed of
+        Just (aborted, roles) -> do
+          aborted `shouldBe` False
+          roles `shouldBe` ["system", "user", "assistant", "toolResult"]
+        Nothing -> expectationFailure "finishTurn 没有被调用"
+      requestCountOf responses `shouldReturn` 1
+
+    it "旧式的 prepareNextTurn 回调收到当前运行的中止信号" $ do
+      signals <- newIORef []
+      let noopCall = mkToolCall (Content.toolCall "tool-1" "noop" emptyObject)
+      responses <-
+        scripted
+          [doneWith (assistantWith (Completed ToolUse) [noopCall]), doneWith (assistantOf [mkText "done"])]
+      agent <-
+        newAgent
+          ( (defaultOptions responses.scriptedFn)
+              { initialState = emptyInitialState{initialTools = Just [someTool (plainTool "noop")]}
+              }
+          ) ::
+          IO (Agent ())
+      setPrepareNextTurn
+        agent
+        (Just (\signal -> modifyIORef' signals (maybe False (const True) signal :) >> pure Nothing))
+      prompt agent (TextPrompt "start" [])
+      -- 回调收到的是一个中止信号，而不是 Nothing。
+      readIORef signals `shouldReturn` [True]
+      requestCountOf responses `shouldReturn` 2
+
+    it "把提供方事件的观察者经流选项转给流函数" $ do
+      providerEvents <- newIORef []
+      let streamFn model _context options = do
+            forM_ options.onProviderStreamEvent \notify ->
+              notify (object ["request_cost" .= (0.01 :: Double)]) model
+            doneWith (assistantOf [mkText "ok"])
+      agent <- newAgent (defaultOptions streamFn) :: IO (Agent ())
+      setOnProviderStreamEvent agent (Just (\value _model -> modifyIORef' providerEvents (value :)))
+      prompt agent (TextPrompt "hello" [])
+      readIORef providerEvents `shouldReturn` [object ["request_cost" .= (0.01 :: Double)]]
+
+  describe "运行结束时的队列" $ do
+    it "从非助手消息的末尾续跑时，转向消息先于追加消息注入" $ do
+      requests <- newIORef []
+      let streamFn _model providerContext _options = do
+            modifyIORef' requests (userTextsOf providerContext :)
+            doneWith (assistantOf [mkText "done"])
+      agent <-
+        newAgent
+          ( (defaultOptions streamFn)
+              { initialState = emptyInitialState{initialMessages = Just [userOf "existing" :: Message ()]}
+              }
+          ) ::
+          IO (Agent ())
+      steer agent (userOf "steering")
+      followUp agent (userOf "follow-up")
+      continueRun agent
+      seen <- reverse <$> readIORef requests
+      case seen of
+        [firstRequest, secondRequest] -> do
+          firstRequest `shouldSatisfy` elem "steering"
+          firstRequest `shouldSatisfy` not . elem "follow-up"
+          secondRequest `shouldSatisfy` elem "follow-up"
+        other -> expectationFailure ("期望两次请求，实际是 " ++ show (length other))
+
+    it "finishTurn 结束运行时，运行期间排入的队列原样保留" $ do
+      (agent, _) <- newAgentWith [doneWith (assistantOf [mkText "done"])]
+      setFinishTurn agent (Just (\_ _ -> pure (Just EndTurn)))
+      followUp agent (userOf "follow-up")
+      _ <- steerWhenAssistantEnds agent (userOf "steering")
+      prompt agent (TextPrompt "start" [])
+      peekQueuedMessages agent `shouldReturn` [userOf "steering"]
+      clearSteeringQueue agent
+      peekQueuedMessages agent `shouldReturn` [userOf "follow-up"]
+
+    forM_ [(Errored, "出错"), (Aborted, "被中止")] \(reason, name) ->
+      it (name <> "的响应让运行结束时，队列原样保留，即使 finishTurn 要求继续") $ do
+        (agent, responses) <- newAgentWith [failsWith reason (assistantWith (Failed reason) [mkText "boom"])]
+        setFinishTurn agent (Just (\_ _ -> pure (Just ContinueTurn)))
+        followUp agent (userOf "follow-up")
+        _ <- steerWhenAssistantEnds agent (userOf "steering")
+        prompt agent (TextPrompt "start" [])
+        requestCountOf responses `shouldReturn` 1
+        peekQueuedMessages agent `shouldReturn` [userOf "steering"]
+        clearSteeringQueue agent
+        peekQueuedMessages agent `shouldReturn` [userOf "follow-up"]
+
+-- | 订阅事件：助手消息发出之后排入一条转向消息。返回撤销订阅的动作。
+steerWhenAssistantEnds :: Agent c -> Message c -> IO (IO ())
+steerWhenAssistantEnds agent message =
+  subscribe agent \event _ -> case event of
+    MessageEnd (MAssistant _) -> steer agent message
+    _ -> pure ()
+
+-- | 提供方收到的对话记录里，用户消息的文字。
+userTextsOf :: TranscriptContext -> [Text]
+userTextsOf transcript =
+  [text | MUser user <- transcript.messages, UserText text <- [user.userContent]]
