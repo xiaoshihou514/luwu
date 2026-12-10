@@ -10,6 +10,7 @@ module Luwu.Ai.Event (
   AssistantMessageEvent (..),
   eventTag,
   eventPartial,
+  eventMessage,
   isTerminalEvent,
 ) where
 
@@ -71,6 +72,22 @@ eventPartial = \case
   ToolCallEnd _ _ partial -> Just partial
   Done _ _ -> Nothing
   Error _ _ -> Nothing
+
+-- | 事件携带的消息：进行中的事件是部分消息，结束事件是最终消息。
+eventMessage :: AssistantMessageEvent -> AssistantMessage
+eventMessage = \case
+  Start partial -> partial
+  TextStart _ partial -> partial
+  TextDelta _ _ partial -> partial
+  TextEnd _ _ partial -> partial
+  ThinkingStart _ partial -> partial
+  ThinkingDelta _ _ partial -> partial
+  ThinkingEnd _ _ partial -> partial
+  ToolCallStart _ partial -> partial
+  ToolCallDelta _ _ partial -> partial
+  ToolCallEnd _ _ partial -> partial
+  Done _ message -> message
+  Error _ message -> message
 
 -- | 是否为结束事件（@Done@ 或 @Error@）。
 isTerminalEvent :: AssistantMessageEvent -> Bool

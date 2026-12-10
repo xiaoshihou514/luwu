@@ -30,7 +30,7 @@ currentTimestamp = Timestamp . round . (* 1000) <$> getPOSIXTime
 -- | 以毫秒计的时长，例如工具的 @execute@ 耗时。
 newtype Milliseconds = Milliseconds {milliseconds :: Int}
   deriving stock (Eq, Ord, Show, Generic)
-  deriving newtype (Enum, ToJSON, FromJSON)
+  deriving newtype (Enum, Num, ToJSON, FromJSON)
 
 -- | 单调时钟的当前读数。两次读数之差不受系统时间调整的影响。
 monotonicMilliseconds :: IO Milliseconds
