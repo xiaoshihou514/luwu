@@ -10,42 +10,16 @@ license-file:       LICENSE
 author:             xiaoshihou514
 maintainer:         xiaoshihou@tutamail.com
 build-type:         Simple
-tested-with:        GHC ==9.6.7 || ==9.12.2
+tested-with:        GHC ==9.12.4 || ==9.14.2
 
 -- 与仓库根目录 luwu.cabal 中的 common shared 保持一致；修改时两处同步。
 common shared
-  default-language: Haskell2010
+  default-language: GHC2024
   default-extensions:
-    BangPatterns
     BlockArguments
-    DataKinds
-    DeriveAnyClass
-    DeriveFoldable
-    DeriveFunctor
-    DeriveGeneric
-    DerivingStrategies
-    DisambiguateRecordFields
     DuplicateRecordFields
-    FlexibleContexts
-    FlexibleInstances
-    GADTs
-    GeneralizedNewtypeDeriving
-    ImportQualifiedPost
-    LambdaCase
-    MultiParamTypeClasses
-    NamedFieldPuns
-    NumericUnderscores
     OverloadedRecordDot
     OverloadedStrings
-    RankNTypes
-    RecordWildCards
-    ScopedTypeVariables
-    StandaloneDeriving
-    TupleSections
-    TypeApplications
-    TypeFamilies
-    TypeOperators
-    ViewPatterns
   ghc-options:
     -Wall
     -Werror
@@ -74,15 +48,12 @@ library
     Luwu.Schema.Coerce
     Luwu.Schema.Validator
   build-depends:
-    , aeson >=2.2 && <2.4
-    , base >=4.18 && <5
-    , bytestring >=0.11 && <0.13
+    , aeson >=2.2.5.1 && <2.4
+    , base >=4.20 && <5
     , containers >=0.6.7 && <0.9
     , regex-tdfa >=1.3.2 && <1.4
     , scientific >=0.3.7 && <0.4
     , text >=2.0 && <2.2
-    , time >=1.12 && <1.16
-    , unordered-containers >=0.2.19 && <0.3
     , vector >=0.13 && <0.14
   ghc-options:      -O2
 
@@ -94,16 +65,10 @@ test-suite test
   other-modules:
     Luwu.Schema.BuildersSpec
     Luwu.Schema.ValidatorSpec
-  build-tool-depends: hspec-discover:hspec-discover >=2.10
+  build-tool-depends: hspec-discover:hspec-discover >=2.10 && <2.12
   build-depends:
-    , aeson >=2.2 && <2.4
-    , base >=4.18 && <5
-    , bytestring >=0.11 && <0.13
-    , containers >=0.6.7 && <0.9
-    , directory >=1.3.7 && <1.4
-    , filepath >=1.4.2 && <1.6
+    , aeson >=2.2.5.1 && <2.4
+    , base >=4.20 && <5
     , hspec >=2.10 && <2.12
     , luwu-schema
     , text >=2.0 && <2.2
-    , unordered-containers >=0.2.19 && <0.3
-    , vector >=0.13 && <0.14

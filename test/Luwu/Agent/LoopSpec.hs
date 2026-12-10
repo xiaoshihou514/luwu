@@ -296,13 +296,25 @@ spec = do
       requestCountOf responses `shouldReturn` 2
       roleOf (last messages) `shouldBe` "assistant"
 
-    it "beforeToolCall 改写的参数不经再次校验就交给工具" $ do
+    it "beforeToolCall 改写的参数通过本工具的模式校验后才执行" $ do
       executed <- newIORef []
       let tool = looseTool "echo" (\value _ -> modifyIORef' executed (value :) >> pure (toolResult [mkText "ok"]))
           config = defaultLoopConfig{Luwu.Agent.Config.beforeToolCall = Just (\_ _ -> pure (RewriteArguments (Number 123)))}
       responses <- scripted (callsFor [("tool-1", "echo", [pair "value" "hello"])] <> replies "done")
       _ <- runOnce config [tool] [userOf "go"] responses
       readIORef executed `shouldReturn` [Number 123]
+
+    it "钩子不能用 Haskell 解码器碰巧接受的值绕过参数模式" $ do
+      executed <- newIORef False
+      let schema = obj [("value", Required (str defaultStrOptions))] defaultObjectOptions
+          tool = someTool (agentTool "echo" "echo" (paramsWithSchema schema Right) (\_ _ _ _ -> writeIORef executed True >> pure (toolResult [])))
+          config = defaultLoopConfig{Luwu.Agent.Config.beforeToolCall = Just (\_ _ -> pure (RewriteArguments (Object emptyObject)))}
+      responses <- scripted (callsFor [("tool-1", "echo", [pair "value" "hello"])] <> replies "done")
+      (events, messages) <- runOnce config [tool] [userOf "go"] responses
+      readIORef executed `shouldReturn` False
+      [failed | ToolExecutionEnd _ _ _ failed _ <- events] `shouldBe` [True]
+      toolResultsOf messages
+        `shouldBe` [("tool-1", "Validation failed for rewritten arguments of tool \"echo\":\n  - value: missing\n\nReceived arguments:\n{}", True)]
 
     it "prepareArguments 在校验之前修补模型的原始参数" $ do
       executed <- newIORef []
@@ -808,6 +820,42 @@ spec = do
       outcome <- runToolCall (call "echo" (withValue "a")) callOptions
       textOfOutcome outcome `shouldBe` "Operation aborted"
       readIORef hookCalled `shouldReturn` False
+
+    it "只用选项里的工具表查找；钩子仍看到原来的上下文" $ do
+      let runTool = customTool "echo" (\_ _ -> pure (toolResult [mkText "selected"]))
+          callOptions =
+            (optionsWith [runTool])
+              { Luwu.Agent.Loop.context = AgentContext{messages = [], tools = []}
+              , Luwu.Agent.Loop.beforeToolCall = Just (\invocation _ -> map someToolName invocation.context.tools `shouldBe` [] >> pure Proceed)
+              }
+      outcome <- runToolCall (call "echo" (withValue "a")) callOptions
+      textOfOutcome outcome `shouldBe` "selected"
+      missing <- runToolCall (call "echo" (withValue "a")) (callOptions{Luwu.Agent.Loop.tools = [], Luwu.Agent.Loop.context = AgentContext{messages = [], tools = [runTool]}})
+      (missing.outcomeIsError, textOfOutcome missing) `shouldBe` (True, "Tool echo not found")
+
+    it "在工具执行期间交付部分结果，返回后忽略晚到的更新" $ do
+      updates <- newIORef []
+      saved <- newIORef Nothing
+      let partial = toolResult [mkText "partial"]
+          tool = someTool $ agentTool "echo" "echo" echoParams \_ _ _ update -> do
+            writeIORef saved (Just update)
+            update.sendUpdate partial
+            seen <- readIORef updates
+            pure (toolResult [mkText (if seen == [partial] then "delivered" else "buffered")])
+          callOptions = (optionsWith [tool]){onUpdate = Just (\result -> modifyIORef' updates (result :))}
+      outcome <- runToolCall (call "echo" (withValue "a")) callOptions
+      textOfOutcome outcome `shouldBe` "delivered"
+      afterReturn <- readIORef saved
+      forM_ afterReturn (\update -> update.sendUpdate (toolResult [mkText "late"]))
+      readIORef updates `shouldReturn` [partial]
+
+    it "afterToolCall 覆盖出错标记时，结局与结果的标记一致" $ do
+      let callOptions =
+            (optionsWith [someTool echoTool])
+              { Luwu.Agent.Loop.afterToolCall = Just (\_ _ -> pure (Just noOverrides{Luwu.Agent.Config.isError = Just True}))
+              }
+      outcome <- runToolCall (call "echo" (withValue "a")) callOptions
+      (outcome.outcomeIsError, outcome.outcomeResult.isError) `shouldBe` (True, True)
 
     it "工具抛出的异常成为出错的结果" $ do
       let tool = customTool "echo" (\_ _ -> throwIO (ErrorCall "boom"))

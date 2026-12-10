@@ -75,12 +75,14 @@ module Luwu.Agent (
   AgentError (..),
 ) where
 
-import Control.Concurrent.MVar
-import Control.Exception (Exception, SomeAsyncException, SomeException, displayException, finally, fromException, throwIO, try)
-import Control.Monad (forM_, join, when)
+import Control.Concurrent.STM
+import Control.Exception (Exception, SomeAsyncException, SomeException, displayException, finally, fromException, mask, throwIO, try)
+import Control.Monad (forM_, void)
 import Data.Foldable (toList)
-import Data.IORef
-import Data.Maybe (fromMaybe, isJust)
+import Data.IORef (atomicModifyIORef', newIORef)
+import Data.IntMap (IntMap)
+import Data.IntMap qualified as IntMap
+import Data.Maybe (fromMaybe)
 import Data.Sequence (Seq, (|>))
 import Data.Sequence qualified as Seq
 import Data.Set qualified as Set
@@ -217,15 +219,15 @@ defaultOptions streamFunction =
 -- | 事件监听器：收到事件与当前运行的中止信号。
 type AgentListener c = AgentEvent c -> AbortSignal -> IO ()
 
-data ListenerEntry c = ListenerEntry
-  { listenerId :: Int
-  , listenerAction :: AgentListener c
+data ListenerRegistry c = ListenerRegistry
+  { nextListenerId :: !Int
+  , listeners :: !(IntMap (AgentListener c))
   }
 
 -- | 一次运行：它的中止控制器，以及了结本次运行的信号量。
 data ActiveRun = ActiveRun
   { runController :: AbortController
-  , runDone :: MVar ()
+  , runDone :: TMVar ()
   }
 
 -- | 排队消息的队列：先进先出，按模式一次排空一条或全部。
@@ -242,18 +244,20 @@ enqueue message queue = queue{queueItems = queue.queueItems |> message}
 
 -- | 预览下一次排空会取出的消息，不消耗它们。
 peekQueue :: PendingQueue c -> [Message c]
-peekQueue queue = case queue.queueMode of
-  DrainAll -> toList queue.queueItems
-  OneAtATime -> toList (Seq.take 1 queue.queueItems)
+peekQueue = fst . drainQueue
 
 drainQueue :: PendingQueue c -> ([Message c], PendingQueue c)
 drainQueue queue =
-  let taken = peekQueue queue
-   in (taken, queue{queueItems = Seq.drop (length taken) queue.queueItems})
+  (toList taken, queue{queueItems = remaining})
+ where
+  (taken, remaining) = case queue.queueMode of
+    DrainAll -> (queue.queueItems, Seq.empty)
+    OneAtATime -> Seq.splitAt 1 queue.queueItems
 
 -- | 智能体的可变内部状态。
 data AgentInternal c = AgentInternal
   { aiState :: AgentState c
+  , aiActiveRun :: Maybe ActiveRun
   , aiSteering :: PendingQueue c
   , aiFollowUp :: PendingQueue c
   , aiSettings :: AgentSettings c
@@ -261,33 +265,30 @@ data AgentInternal c = AgentInternal
 
 -- | 智能体。所有操作线程安全；一次只能有一个运行。
 data Agent c = Agent
-  { agentInternal :: IORef (AgentInternal c)
-  , agentListeners :: IORef [ListenerEntry c]
-  , agentActive :: IORef (Maybe ActiveRun)
-  , agentNextListenerId :: IORef Int
+  { agentInternal :: TVar (AgentInternal c)
+  , agentListeners :: TVar (ListenerRegistry c)
   }
 
 -- | 创建智能体。
 newAgent :: AgentOptions c -> IO (Agent c)
 newAgent options = do
   internal <-
-    newIORef
+    newTVarIO
       AgentInternal
         { aiState = initialAgentState options.initialState
+        , aiActiveRun = Nothing
         , aiSteering = emptyQueue options.steeringMode
         , aiFollowUp = emptyQueue options.followUpMode
         , aiSettings = options.settings
         }
-  listeners <- newIORef []
-  active <- newIORef Nothing
-  nextListenerId <- newIORef 0
-  pure Agent{agentInternal = internal, agentListeners = listeners, agentActive = active, agentNextListenerId = nextListenerId}
+  registry <- newTVarIO ListenerRegistry{nextListenerId = 0, listeners = IntMap.empty}
+  pure Agent{agentInternal = internal, agentListeners = registry}
 
 modifyInternal :: Agent c -> (AgentInternal c -> AgentInternal c) -> IO ()
-modifyInternal agent = atomicModifyIORef' agent.agentInternal . (\f internal -> (f internal, ()))
+modifyInternal agent update = atomically (modifyTVar' agent.agentInternal update)
 
 readInternal :: Agent c -> IO (AgentInternal c)
-readInternal agent = readIORef agent.agentInternal
+readInternal agent = readTVarIO agent.agentInternal
 
 --------------------------------------------------------------------------------
 -- 状态
@@ -413,16 +414,26 @@ setOnProviderStreamEvent agent value = modifySettings agent (\s -> s{Luwu.Agent.
 -}
 subscribe :: Agent c -> AgentListener c -> IO (IO ())
 subscribe agent listener = do
-  identifier <- atomicModifyIORef' agent.agentNextListenerId (\next -> (next + 1, next))
-  modifyIORef' agent.agentListeners (\listeners -> listeners ++ [ListenerEntry identifier listener])
-  pure (modifyIORef' agent.agentListeners (filter ((/= identifier) . listenerId)))
+  identifier <- atomically do
+    registry <- readTVar agent.agentListeners
+    let identifier = registry.nextListenerId
+    writeTVar agent.agentListeners $!
+      ListenerRegistry
+        { nextListenerId = identifier + 1
+        , listeners = IntMap.insert identifier listener registry.listeners
+        }
+    pure identifier
+  pure . atomically $
+    modifyTVar' agent.agentListeners \registry ->
+      registry{listeners = IntMap.delete identifier registry.listeners}
 
 -- | 归并一个事件，然后依次等待监听器。
 deliver :: Agent c -> AbortSignal -> AgentEvent c -> IO ()
 deliver agent signal event = do
-  modifyInternal agent (\internal -> internal{aiState = reduce event internal.aiState})
-  entries <- readIORef agent.agentListeners
-  forM_ entries \entry -> entry.listenerAction event signal
+  entries <- atomically do
+    modifyTVar' agent.agentInternal (\internal -> internal{aiState = reduce event internal.aiState})
+    IntMap.elems . listeners <$> readTVar agent.agentListeners
+  forM_ entries \listener -> listener event signal
 
 -- | 一个事件对状态的影响。
 reduce :: AgentEvent c -> AgentState c -> AgentState c
@@ -461,14 +472,14 @@ data Prompt c
 
 {- | 从新的提示出发运行：提示加入对话记录，循环跑到没有更多事情可做。
 
-循环以异常终止时，异常被转换成一条出错的助手消息与完整的事件序列，不抛出；
+循环以同步异常终止时，会尝试发出一条出错的助手消息与完整的事件序列；异步异常在清理后原样抛出。
 智能体正忙时抛出 'AgentBusy'。要等这次运行连同它的 @agent_end@ 监听器一起结束，就等这个动作返回。
 -}
 prompt :: Agent c -> Prompt c -> IO ()
 prompt agent input = do
-  ensureIdle agent busyPrompt
   now <- currentTimestamp
-  runPromptMessages agent (normalizePromptInput now input) False
+  runWithLifecycle agent busyPrompt \internal ->
+    Right (PromptMessages (normalizePromptInput now input), internal)
  where
   busyPrompt =
     AgentBusy
@@ -489,72 +500,46 @@ normalizePromptInput now = \case
           }
     ]
 
--- | 用给定的消息启动一次提示运行。
-runPromptMessages :: Agent c -> [Message c] -> Bool -> IO ()
-runPromptMessages agent messages skipInitialSteeringPoll = do
-  runWithLifecycle agent busyPrompt $ \signal -> do
-    (context, config, streamFn) <- snapshotForLoop agent skipInitialSteeringPoll
-    _ <- runAgentLoop messages context config (deliver agent signal) (Just signal) streamFn
-    pure ()
- where
-  busyPrompt =
-    AgentBusy
-      "Agent is already processing a prompt. Use steer() or followUp() to queue messages, or wait for completion."
-
 {- | 从当前的对话记录续跑，不加入新的消息。
 
 最后一条消息是助手消息时它不能直接发给模型：依次取一批排队的转向消息、一批排队的追加消息来代替；
 都没有时抛出 'CannotContinueFromAssistant'。对话记录为空或只有系统消息时抛出 'NoMessagesToContinueFrom'。
 -}
 continueRun :: Agent c -> IO ()
-continueRun agent = do
-  ensureIdle agent busyContinue
-  state <- agentState agent
-  if null state.messages || all isSystem state.messages
-    then throwIO NoMessagesToContinueFrom
-    else case last state.messages of
-      MAssistant _ -> do
-        (steering, _steeringQueue) <- drainSteering agent
-        if not (null steering)
-          then runPromptMessages agent steering True
-          else do
-            (followUps, _) <- drainFollowUp agent
-            if not (null followUps)
-              then runPromptMessages agent followUps False
-              else throwIO CannotContinueFromAssistant
-      _ -> runContinuation agent
+continueRun agent = runWithLifecycle agent busyContinue selectContinuation
  where
   busyContinue = AgentBusy "Agent is already processing. Wait for completion before continuing."
+
+-- | 从取得运行权时的那一份状态选择输入；只有成功取得运行权才会消耗排队消息。
+selectContinuation :: AgentInternal c -> Either AgentError (RunInput c, AgentInternal c)
+selectContinuation internal = case reverse internal.aiState.messages of
+  MAssistant _ : _ -> case drainQueue internal.aiSteering of
+    ([], _) -> case drainQueue internal.aiFollowUp of
+      ([], _) -> Left CannotContinueFromAssistant
+      (messages, queue) -> Right (PromptMessages messages, internal{aiFollowUp = queue})
+    (messages, queue) -> Right (QueuedSteering messages, internal{aiSteering = queue})
+  messages
+    | all isSystem messages -> Left NoMessagesToContinueFrom
+    | otherwise -> Right (ContinueTranscript, internal)
+ where
   isSystem (MSystem _) = True
   isSystem _ = False
 
-runContinuation :: Agent c -> IO ()
-runContinuation agent = do
-  runWithLifecycle agent busyContinue $ \signal -> do
-    (context, config, streamFn) <- snapshotForLoop agent False
-    _ <- runAgentLoopContinue context config (deliver agent signal) (Just signal) streamFn
-    pure ()
- where
-  busyContinue = AgentBusy "Agent is already processing. Wait for completion before continuing."
-
 -- | 清空对话记录与队列，保留重放后的提示词与工具声明（作为开头的系统消息）。智能体正忙时抛出 'AgentBusy'。
 reset :: Agent c -> IO ()
-reset agent = do
-  ensureIdle agent busyReset
-  modifyInternal agent \internal ->
-    let baseline = getCurrentSystemMessage internal.aiState.messages
-     in internal
-          { aiState =
-              internal.aiState
-                { Luwu.Agent.State.messages = maybe [] (\message -> [MSystem message]) baseline
-                , Luwu.Agent.State.isStreaming = False
-                , Luwu.Agent.State.streamingMessage = Nothing
-                , Luwu.Agent.State.pendingToolCalls = Set.empty
-                , Luwu.Agent.State.errorMessage = Nothing
-                }
-          , aiSteering = (internal.aiSteering){queueItems = Seq.empty}
-          , aiFollowUp = (internal.aiFollowUp){queueItems = Seq.empty}
+reset agent = atomically do
+  internal <- readTVar agent.agentInternal
+  ensureIdle busyReset internal
+  let baseline = getCurrentSystemMessage internal.aiState.messages
+      state =
+        internal.aiState
+          { Luwu.Agent.State.messages = maybe [] (\message -> [MSystem message]) baseline
+          , Luwu.Agent.State.isStreaming = False
+          , Luwu.Agent.State.streamingMessage = Nothing
+          , Luwu.Agent.State.pendingToolCalls = Set.empty
+          , Luwu.Agent.State.errorMessage = Nothing
           }
+  writeTVar agent.agentInternal $! clearQueues internal{aiState = state}
  where
   busyReset = AgentBusy "Agent is already processing. Wait for completion before resetting."
 
@@ -563,40 +548,61 @@ reset agent = do
 --------------------------------------------------------------------------------
 
 -- | 智能体正忙时抛出给定的错误。
-ensureIdle :: Agent c -> AgentError -> IO ()
-ensureIdle agent busy = do
-  active <- readIORef agent.agentActive
-  when (isJust active) (throwIO busy)
+ensureIdle :: AgentError -> AgentInternal c -> STM ()
+ensureIdle busy internal = case internal.aiActiveRun of
+  Just _ -> throwSTM busy
+  Nothing -> pure ()
+
+-- | 已选定的运行输入。用首批转向消息续跑时，循环要跳过第一次转向队列轮询。
+data RunInput c
+  = PromptMessages [Message c]
+  | QueuedSteering [Message c]
+  | ContinueTranscript
 
 -- | 一次运行的始末：登记这次运行，执行，失败时发出完整的事件序列，最后清理。
-runWithLifecycle :: Agent c -> AgentError -> (AbortSignal -> IO ()) -> IO ()
-runWithLifecycle agent busy executor = do
-  run <- beginRun agent busy
-  outcome <- try (executor run.runController.signal)
-  case outcome of
-    Right () -> finishRun agent run
-    Left exception -> case fromException exception of
-      -- 线程被杀之类的异步异常：清理之后原样抛出。
-      Just (async :: SomeAsyncException) -> finishRun agent run >> throwIO async
-      Nothing -> handleRunFailure agent run exception `finally` finishRun agent run
+runWithLifecycle ::
+  Agent c ->
+  AgentError ->
+  (AgentInternal c -> Either AgentError (RunInput c, AgentInternal c)) ->
+  IO ()
+runWithLifecycle agent busy selectInput = mask \restore -> do
+  run <- ActiveRun <$> newAbortController <*> newEmptyTMVarIO
+  -- 取运行权、选输入和标记正在运行是同一次事务。释放前，只有下面的执行部分可以被取消。
+  (input, initial) <- atomically do
+    internal <- readTVar agent.agentInternal
+    ensureIdle busy internal
+    (input, next) <- either throwSTM pure (selectInput internal)
+    let state =
+          next.aiState
+            { Luwu.Agent.State.isStreaming = True
+            , Luwu.Agent.State.streamingMessage = Nothing
+            , Luwu.Agent.State.errorMessage = Nothing
+            }
+        started = next{aiState = state, aiActiveRun = Just run}
+    writeTVar agent.agentInternal $! started
+    pure (input, started)
+  let execute = do
+        outcome <- try (runInput agent run.runController.signal initial input)
+        case outcome of
+          Right () -> pure ()
+          Left exception -> case fromException exception of
+            Just (_ :: SomeAsyncException) -> throwIO exception
+            Nothing -> handleRunFailure agent run exception
+  restore execute `finally` finishRun agent run
 
--- | 登记一次运行。已有运行时抛出给定的错误。
-beginRun :: Agent c -> AgentError -> IO ActiveRun
-beginRun agent busy = do
-  controller <- newAbortController
-  done <- newEmptyMVar
-  let run = ActiveRun controller done
-  join $
-    atomicModifyIORef' agent.agentActive \active -> case active of
-      Just _ -> (active, throwIO busy)
-      Nothing -> (Just run, pure ())
-  modifyState agent \state ->
-    state
-      { Luwu.Agent.State.isStreaming = True
-      , Luwu.Agent.State.streamingMessage = Nothing
-      , Luwu.Agent.State.errorMessage = Nothing
-      }
-  pure run
+runInput :: Agent c -> AbortSignal -> AgentInternal c -> RunInput c -> IO ()
+runInput agent signal initial input = do
+  (context, config, streamFn) <- snapshotForLoop agent initial skipInitialSteeringPoll
+  let emit = deliver agent signal
+      promptWith messages = runAgentLoop messages context config emit (Just signal) streamFn
+  void $ case input of
+    PromptMessages messages -> promptWith messages
+    QueuedSteering messages -> promptWith messages
+    ContinueTranscript -> runAgentLoopContinue context config emit (Just signal) streamFn
+ where
+  skipInitialSteeringPoll = case input of
+    QueuedSteering _ -> True
+    _ -> False
 
 -- | 循环以异常终止时：发出一条出错的助手消息与完整的事件序列，让界面看到这次运行已经结束。
 handleRunFailure :: Agent c -> ActiveRun -> SomeException -> IO ()
@@ -617,20 +623,22 @@ handleRunFailure agent run exception = do
 
 -- | 清理运行期状态并了结这次运行。
 finishRun :: Agent c -> ActiveRun -> IO ()
-finishRun agent run = do
-  modifyState agent \state ->
-    state
-      { Luwu.Agent.State.isStreaming = False
-      , Luwu.Agent.State.streamingMessage = Nothing
-      , Luwu.Agent.State.pendingToolCalls = Set.empty
+finishRun agent run = atomically do
+  modifyTVar' agent.agentInternal \internal ->
+    internal
+      { aiActiveRun = Nothing
+      , aiState =
+          internal.aiState
+            { Luwu.Agent.State.isStreaming = False
+            , Luwu.Agent.State.streamingMessage = Nothing
+            , Luwu.Agent.State.pendingToolCalls = Set.empty
+            }
       }
-  writeIORef agent.agentActive Nothing
-  putMVar run.runDone ()
+  putTMVar run.runDone ()
 
 -- | 取运行循环要用的快照：上下文、配置与流函数。
-snapshotForLoop :: Agent c -> Bool -> IO (AgentContext c, AgentLoopConfig c, StreamFn)
-snapshotForLoop agent skipInitialSteeringPoll = do
-  internal <- readInternal agent
+snapshotForLoop :: Agent c -> AgentInternal c -> Bool -> IO (AgentContext c, AgentLoopConfig c, StreamFn)
+snapshotForLoop agent internal skipInitialSteeringPoll = do
   skip <- newIORef skipInitialSteeringPoll
   let state = internal.aiState
       settings = internal.aiSettings
@@ -653,11 +661,11 @@ snapshotForLoop agent skipInitialSteeringPoll = do
         , getSteeringMessages = Just $ do
             -- 刚取过一批转向消息来代替助手尾部的续跑时，跳过循环开始时的第一次轮询，
             -- 否则"一次一条"模式下同一批消息会被送进两轮。
-            skipNow <- readIORef skip
+            skipNow <- atomicModifyIORef' skip (\previous -> (False, previous))
             if skipNow
-              then writeIORef skip False >> pure []
-              else fst <$> drainSteering agent
-        , getFollowUpMessages = Just (fst <$> drainFollowUp agent)
+              then pure []
+              else drainSteering agent
+        , getFollowUpMessages = Just (drainFollowUp agent)
         , toolExecution = settings.toolExecution
         , beforeToolCall = settings.beforeToolCall
         , afterToolCall = settings.afterToolCall
@@ -686,20 +694,21 @@ snapshotForLoop agent skipInitialSteeringPoll = do
 -- | 当前运行的中止信号；没有运行时为 @Nothing@。
 agentSignal :: Agent c -> IO (Maybe AbortSignal)
 agentSignal agent = do
-  active <- readIORef agent.agentActive
+  active <- aiActiveRun <$> readInternal agent
   pure ((\run -> run.runController.signal) <$> active)
 
 -- | 中止当前运行（若有）。
 abort :: Agent c -> IO ()
 abort agent = do
-  active <- readIORef agent.agentActive
+  active <- aiActiveRun <$> readInternal agent
   forM_ active (Signal.abort . runController)
 
 -- | 等当前运行连同它的 @agent_end@ 监听器一起结束。没有运行时立即返回。
 waitForIdle :: Agent c -> IO ()
 waitForIdle agent = do
-  active <- readIORef agent.agentActive
-  forM_ active (\run -> readMVar run.runDone)
+  -- 先记下当前运行；不能在同一事务里等待，否则事务重试时可能读到后续运行。
+  active <- aiActiveRun <$> readInternal agent
+  forM_ active (atomically . readTMVar . runDone)
 
 --------------------------------------------------------------------------------
 -- 转向消息与追加消息
@@ -737,7 +746,14 @@ clearFollowUpQueue agent = modifyInternal agent (\internal -> internal{aiFollowU
 
 -- | 清空两个队列。
 clearAllQueues :: Agent c -> IO ()
-clearAllQueues agent = clearSteeringQueue agent >> clearFollowUpQueue agent
+clearAllQueues agent = modifyInternal agent clearQueues
+
+clearQueues :: AgentInternal c -> AgentInternal c
+clearQueues internal =
+  internal
+    { aiSteering = (internal.aiSteering){queueItems = Seq.empty}
+    , aiFollowUp = (internal.aiFollowUp){queueItems = Seq.empty}
+    }
 
 -- | 任一队列里是否还有消息。
 hasQueuedMessages :: Agent c -> IO Bool
@@ -754,15 +770,15 @@ peekQueuedMessages agent = do
     steering -> steering
 
 -- | 原子地排空转向队列。
-drainSteering :: Agent c -> IO ([Message c], PendingQueue c)
+drainSteering :: Agent c -> IO [Message c]
 drainSteering agent =
-  atomicModifyIORef' agent.agentInternal \internal ->
+  atomically $ stateTVar agent.agentInternal \internal ->
     let (taken, queue) = drainQueue internal.aiSteering
-     in (internal{aiSteering = queue}, (taken, queue))
+     in (taken, internal{aiSteering = queue})
 
 -- | 原子地排空追加队列。
-drainFollowUp :: Agent c -> IO ([Message c], PendingQueue c)
+drainFollowUp :: Agent c -> IO [Message c]
 drainFollowUp agent =
-  atomicModifyIORef' agent.agentInternal \internal ->
+  atomically $ stateTVar agent.agentInternal \internal ->
     let (taken, queue) = drainQueue internal.aiFollowUp
-     in (internal{aiFollowUp = queue}, (taken, queue))
+     in (taken, internal{aiFollowUp = queue})

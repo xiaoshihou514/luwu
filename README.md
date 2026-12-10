@@ -5,7 +5,7 @@
 核心类型：能在编译期排除的状态，不留到运行期判断。
 
 - **上游版本**：`pi-agent-core` 1.9.0
-- **编译器**：GHC 9.6 或 9.12，cabal 3.0 以上
+- **工具链**：推荐 GHC 9.14.2 和 Cabal 3.18.2.0；持续集成也测试 GHC 9.12.4。源码采用 `GHC2024`。
 - **许可**：MIT（保留上游的版权声明）
 
 ## 仓库结构
@@ -25,11 +25,14 @@
 ```sh
 git clone https://github.com/xiaoshihou514/luwu
 cd luwu
+cabal update
 cabal build all
 cabal test all
 ```
 
-在别的项目里使用：把本仓库加为 `cabal.project` 里的 `packages:`，然后依赖 `luwu`（需要 HTTP 传输时再加上 `luwu:proxy`）。
+在别的项目里使用：把本仓库的三个包加进自己的 `packages:`，然后依赖 `luwu`（需要 HTTP 传输时再加上 `luwu:proxy`）。
+若使用代理，请沿用本仓库 `cabal.project` 中证书库的最低版本；用 GHC 9.14 时，还需要其中针对
+`cborg` 和 `serialise` 两个已发布版本的 `base` 上界例外。仅使用核心库不需要这些 TLS 依赖。
 
 ## 快速开始
 
@@ -157,9 +160,27 @@ data Prepared p = Prepared
 执行函数拿到的 `p` 由它从通过校验的 JSON 解码而来，不必再写"运行期检查 + 断言"。
 
 一批工具的类型各不相同，放进同一个列表时用 `compileTool :: AgentTool p -> Either CompileError SomeTool`
-擦掉参数类型。模式在 `compileTool` 里编译，模式有问题当场报告，而不是等到第一次调用。`SomeTool` 带着
-编译出来的校验器，`prepare` 用它把模型给出的原始 JSON 变成 `SomePrepared`：没有通过校验的参数走不到
-`execute`，类型只在真正执行时恢复。
+隐藏各自的参数类型。模式在 `compileTool` 里编译，模式有问题当场报告，而不是等到第一次调用。调用按以下步骤运行：
+
+```haskell
+prepareSome :: SomeTool -> ToolCall -> IO (Either Text SomePrepared)
+rewriteSomeArguments :: JsonValue -> SomePrepared -> Either Text SomePrepared
+executeSomePrepared :: SomePrepared -> AbortSignal -> ToolUpdate -> IO ToolResult
+```
+
+`SomeTool` 和 `SomePrepared` 都不暴露构造器。调用名称必须与工具一致，模型的参数先修补、再转换和校验；
+钩子给出的替换值也要用同一个模式校验，然后才由工具的解码器转换为 `p`。调用者不能单独传入一个与工具无关的
+校验器，也不能伪造已校验的调用。`Params` 的 `Functor` 实例可复用模式和解码器，将解码成功的值映射到应用类型。
+JSON Schema 和 `FromJSON` 是分别编写的，类型系统并不证明两者接受完全相同的输入；解码失败时执行函数不会运行。
+
+以前直接调用 `prepare` 或构造 `Prepared` 的代码，请改用 `compileTool`、`prepareSome` 与 `executeSomePrepared`；
+读取已编译工具的资料请使用 `someToolName`、`someToolDeclaration` 等查询，不再通过 `withSomeTool` 取出原始执行函数。
+
+### 运行与并发
+
+智能体取得运行权、选择输入、消费续跑所需的队列，以及保存运行快照，发生在同一个内存事务里。
+线程取消后同样会清理运行态并唤醒等待者。事件在事务外按顺序交付；工具的部分结果在执行期间交付，
+不会攒到工具返回后才显示。事件回调可以排队或中止，但不能在当前运行的回调里等待该运行结束。
 
 ### 事件与钩子
 
@@ -225,8 +246,8 @@ data AgentError = AgentBusy Text | NoMessagesToContinueFrom | CannotContinueFrom
 
 - **没有全局缺省流函数**。上游的 `setDefaultStreamFn` 与 `streamFn` 配置项被去掉，流函数必须显式传给
   `defaultOptions`（之后可以用 `setStreamFunction` 替换）。
-- **`beforeToolCall` 改写参数的方式不同**。上游的钩子可以直接就地修改 `ctx.args`，改写后的参数不再校验；
-  Haskell 里没有就地修改，钩子改为返回 `RewriteArguments JsonValue`，同样不再校验。
+- **`beforeToolCall` 改写参数的方式不同**。上游允许钩子就地修改 `ctx.args`，不再校验；陆吾要求钩子返回
+  `RewriteArguments JsonValue`，并在执行前再次校验。若要修补或强制转换模型的原始输入，请用 `prepareArguments` 或模式本身。
 - **模式引擎的边界不同**。`luwu-schema` 覆盖 draft-7 的常用关键字，但不支持 `$dynamicRef`；正则由
   regex-tdfa 执行，不支持前瞻、后顾和 `\p` 等 ECMAScript 特性；也没有运行 pi-schema 的官方测试集。
 - **系统消息分段的顺序只在内存里保留**。`SectionUpdates` 是有序关联列表；序列化成 JSON 对象之后，键是排序过的。
@@ -240,10 +261,10 @@ data AgentError = AgentBusy Text | NoMessagesToContinueFrom | CannotContinueFrom
 cabal test all
 ```
 
-| 包 | 用例数 | 内容 |
-| --- | --- | --- |
-| `luwu` | 94 | 智能体循环 42（`agent-loop.test.ts`）、`Agent` 32（`agent.test.ts`）、代理 10（`proxy.test.ts`）、HTTP 传输 10 |
-| `luwu-ai` | 71 | 事件流、流式 JSON 解析、JSON 修补、对话记录的重放与规范化 |
-| `luwu-schema` | 45 | 构造器、校验器 |
+| 包 | 内容 |
+| --- | --- |
+| `luwu` | 智能体循环、有状态智能体、并发与中止、代理及 HTTP 传输 |
+| `luwu-ai` | 事件流、流式 JSON 解析、JSON 修补、对话记录的重放与规范化 |
+| `luwu-schema` | 构造器、校验器 |
 
 参与开发见 [CONTRIBUTING.md](CONTRIBUTING.md)，版本变化见 [CHANGELOG.md](CHANGELOG.md)。

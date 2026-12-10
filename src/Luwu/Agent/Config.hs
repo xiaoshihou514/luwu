@@ -116,8 +116,8 @@ data BeforeToolCallContext c = BeforeToolCallContext
 data BeforeToolCallDecision
   = -- | 照常执行。
     Proceed
-  | {- | 照常执行，但换用给出的参数：不再按模式校验，只经工具的解码器转换。
-    上游靠原地修改 @args@ 做到这一点，这里改为显式返回。
+  | {- | 换用给出的参数：按同一模式校验，不再修补或强制转换，之后才解码。
+    与上游的原地修改不同，改写没有绕过模式校验的权限。
     -}
     RewriteArguments !JsonValue
   | {- | 拦截这次调用：出错的结果里显示的说明（缺省见 'blockedReason'），

@@ -52,9 +52,9 @@ errors (Validator engine) value = explain engine engine.root value
 
 -- | 值本身（有效时），或它的错误；不做转换。
 validate :: Validator -> Value -> ParseResult Value
-validate validator value
-  | check validator value = Parsed value
-  | otherwise = Invalid (errors validator value)
+validate validator value = case errors validator value of
+  [] -> Parsed value
+  failures -> Invalid failures
 
 {- | 值向模式靠拢之后的结果：数字字符串变成数，单个值变成数组，可缺省的 @null@ 被丢弃。
 无法转换的值原样保留。

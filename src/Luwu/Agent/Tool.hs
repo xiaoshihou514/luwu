@@ -5,7 +5,7 @@
 模型给出的原始参数，解码器把校验过的 JSON 转成 @p@，@execute@ 拿到的就是 @p@。
 
 装着各种工具的列表用存在类型的 @SomeTool@：每个工具带着由自己的模式编译出的校验器，
-两者不可能错配。校验通过的调用是 @Prepared p@，只能交给准备它时用的那个工具执行。
+两者不可能错配。校验通过的调用是 @SomePrepared@，只能交给准备它时用的那个工具执行。
 -}
 module Luwu.Agent.Tool (
   -- * 参数
@@ -31,17 +31,12 @@ module Luwu.Agent.Tool (
   SomeTool,
   compileTool,
   toolCompileOptions,
-  withSomeTool,
   someToolName,
   someToolLabel,
   someToolExecutionMode,
   someToolDeclaration,
 
   -- * 已校验的调用
-  Prepared (..),
-  prepare,
-  rewriteArguments,
-  executePrepared,
   SomePrepared,
   prepareSome,
   rewriteSomeArguments,
@@ -60,15 +55,19 @@ import Luwu.Ai.Content (ToolCall (..), ToolResultContent, mkText)
 import Luwu.Ai.Json (JsonObject, JsonValue, emptyObject)
 import Luwu.Ai.Tool (ConstrainedSampling, Tool (..))
 import Luwu.Ai.Usage (Usage)
-import Luwu.Ai.Validation (validateToolArguments)
+import Luwu.Ai.Validation (formatValidationPath, prettyJson, validateToolArguments)
 import Luwu.Schema (
   CoercingValidator,
   CompileError,
   CompileOptions (..),
+  ParseResult (..),
   UnresolvedRefs (..),
+  ValidationError (..),
   compileCoercing,
   defaultCompileOptions,
   standardFormats,
+  validate,
+  validatorOf,
  )
 import Prelude
 
@@ -85,6 +84,7 @@ data Params p = Params
   { paramsSchema :: !JsonValue
   , paramsDecode :: JsonValue -> Either Text p
   }
+  deriving stock (Functor)
 
 -- | 不解读参数的工具：JSON 原样交给 @execute@，模式是接受任何 JSON 的 @{}@。
 anyParams :: Params JsonValue
@@ -246,94 +246,82 @@ compileTool tool = case compileCoercing toolCompileOptions tool.params.paramsSch
   Left compileError -> Left compileError
   Right validator -> Right (SomeTool tool validator)
 
--- | 取出工具与它的校验器。回调对参数类型多态，拿到的工具与校验器属于同一个 @p@。
-withSomeTool :: SomeTool -> (forall p. AgentTool p -> CoercingValidator -> r) -> r
-withSomeTool (SomeTool tool validator) use = use tool validator
+-- 回调可以读取与参数类型无关的资料；不对外暴露工具的执行函数或校验器。
+withSomeTool :: SomeTool -> (forall p. AgentTool p -> r) -> r
+withSomeTool (SomeTool tool _) use = use tool
 
 -- | 工具名。
 someToolName :: SomeTool -> Text
-someToolName some = withSomeTool some \tool _validator -> tool.name
+someToolName some = withSomeTool some (.name)
 
 -- | 工具的显示标签。
 someToolLabel :: SomeTool -> Text
-someToolLabel some = withSomeTool some \tool _validator -> tool.label
+someToolLabel some = withSomeTool some (.label)
 
 -- | 工具自己的执行模式覆盖。
 someToolExecutionMode :: SomeTool -> Maybe ToolExecutionMode
-someToolExecutionMode some = withSomeTool some \tool _validator -> tool.executionMode
+someToolExecutionMode some = withSomeTool some (.executionMode)
 
 -- | 发给模型的声明。
 someToolDeclaration :: SomeTool -> Tool
-someToolDeclaration some = withSomeTool some \tool _validator -> toolDeclaration tool
+someToolDeclaration some = withSomeTool some toolDeclaration
 
 --------------------------------------------------------------------------------
 -- 已校验的调用
 --------------------------------------------------------------------------------
 
--- | 一个通过了模式校验的工具调用。参数是为 @preparedTool@ 准备的，只能交给它执行。
-data Prepared p = Prepared
-  { preparedTool :: AgentTool p
-  , preparedCall :: ToolCall
-  -- ^ 交给 @execute@ 的调用：编号与名称来自模型，参数是垫片修补之后的。
-  , preparedArguments :: JsonValue
-  -- ^ 强制转换并通过模式校验的参数；钩子可以改写它。
-  }
+-- | 通过了模式校验的调用。构造器不导出：原始参数和钩子改写的参数都必须先校验。
+data SomePrepared = forall p. SomePrepared (AgentTool p) CoercingValidator ToolCall JsonValue
 
 {- | 准备一次调用：先应用工具的参数垫片，再按工具的模式校验。失败时返回给模型看的说明。
 
-@validator@ 必须是用这个工具的模式编译出的校验器（@SomeTool@ 保证了这一点）。
+工具与校验器必须来自同一个 'SomeTool'，调用名称也必须与该工具相同。
 -}
-prepare :: CoercingValidator -> AgentTool p -> ToolCall -> IO (Either Text (Prepared p))
-prepare validator tool modelCall = do
-  preparedCall <- case tool.prepareArguments of
-    Nothing -> pure modelCall
-    Just fixup -> do
-      fixed <- fixup modelCall.toolCallArguments
-      pure modelCall{toolCallArguments = fixed}
-  pure (Prepared tool preparedCall <$> validateToolArguments validator (toolDeclaration tool) preparedCall)
+prepareSome :: SomeTool -> ToolCall -> IO (Either Text SomePrepared)
+prepareSome (SomeTool tool validator) modelCall
+  | modelCall.toolCallName /= tool.name = pure (Left ("Tool " <> modelCall.toolCallName <> " not found"))
+  | otherwise = do
+      call <- case tool.prepareArguments of
+        Nothing -> pure modelCall
+        Just fixup -> do
+          fixed <- fixup modelCall.toolCallArguments
+          pure modelCall{toolCallArguments = fixed}
+      pure (SomePrepared tool validator call <$> validateToolArguments validator (toolDeclaration tool) call)
 
-{- | 换用给定的参数，不再按模式校验——改写参数的钩子对结果负有责任。
-新参数只经工具的解码器转换。
--}
-rewriteArguments :: JsonValue -> Prepared p -> Prepared p
-rewriteArguments arguments prepared = prepared{preparedArguments = arguments}
+-- | 钩子给出的参数是新的输入：按同一模式校验，但不再修补或强制转换。
+rewriteSomeArguments :: JsonValue -> SomePrepared -> Either Text SomePrepared
+rewriteSomeArguments arguments (SomePrepared tool validator call _) =
+  case validate (validatorOf validator) arguments of
+    Parsed checked -> Right (SomePrepared tool validator call checked)
+    Invalid failures ->
+      Left $
+        "Validation failed for rewritten arguments of tool \""
+          <> tool.name
+          <> "\":\n"
+          <> T.intercalate "\n" ["  - " <> formatValidationPath fault.path <> ": " <> fault.message | fault <- failures]
+          <> "\n\nReceived arguments:\n"
+          <> prettyJson arguments
 
--- | 执行已校验的调用。解码失败是工具定义的编程错误（模式与解码器不一致），报告为出错的结果。
-executePrepared :: Prepared p -> AbortSignal -> ToolUpdate -> IO ToolResult
-executePrepared prepared signal update =
-  case prepared.preparedTool.params.paramsDecode prepared.preparedArguments of
+-- | 交给 @execute@ 的调用：编号与名称来自模型，调用块里的参数是垫片修补之后的。
+somePreparedCall :: SomePrepared -> ToolCall
+somePreparedCall (SomePrepared _ _ call _) = call
+
+-- | 真正用于解码的参数；如果钩子改写过，则是通过校验的改写值。
+somePreparedArguments :: SomePrepared -> JsonValue
+somePreparedArguments (SomePrepared _ _ _ arguments) = arguments
+
+-- | 执行已校验的调用。解码失败是模式与解码器不一致，报告为出错的结果，不调用工具。
+executeSomePrepared :: SomePrepared -> AbortSignal -> ToolUpdate -> IO ToolResult
+executeSomePrepared (SomePrepared tool _ call arguments) signal update =
+  case tool.params.paramsDecode arguments of
     Left message ->
       pure
         ( errorToolResult
             ( "工具 \""
-                <> prepared.preparedTool.name
+                <> tool.name
                 <> "\" 的参数通过了模式校验，"
                 <> "却无法解码为工具需要的类型："
                 <> message
             )
         )
-    Right value -> prepared.preparedTool.execute prepared.preparedCall.toolCallId value signal update
-
--- | 存在量化的已校验调用：参数的类型只有准备它的工具知道。
-data SomePrepared = forall p. SomePrepared (Prepared p)
-
--- | 准备对某个工具的一次调用（见 @prepare@）。
-prepareSome :: SomeTool -> ToolCall -> IO (Either Text SomePrepared)
-prepareSome some modelCall =
-  withSomeTool some \tool validator -> fmap (fmap SomePrepared) (prepare validator tool modelCall)
-
--- | 钩子改写了参数：换用新的参数，不再按模式校验。
-rewriteSomeArguments :: JsonValue -> SomePrepared -> SomePrepared
-rewriteSomeArguments arguments (SomePrepared prepared) = SomePrepared (rewriteArguments arguments prepared)
-
--- | 交给 @execute@ 的调用。
-somePreparedCall :: SomePrepared -> ToolCall
-somePreparedCall (SomePrepared prepared) = prepared.preparedCall
-
--- | 通过了模式校验的参数。
-somePreparedArguments :: SomePrepared -> JsonValue
-somePreparedArguments (SomePrepared prepared) = prepared.preparedArguments
-
--- | 执行存在量化的已校验调用（见 @executePrepared@）。
-executeSomePrepared :: SomePrepared -> AbortSignal -> ToolUpdate -> IO ToolResult
-executeSomePrepared (SomePrepared prepared) = executePrepared prepared
+    Right value -> tool.execute call.toolCallId value signal update

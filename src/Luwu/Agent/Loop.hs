@@ -23,17 +23,18 @@ module Luwu.Agent.Loop (
 
 import Control.Applicative ((<|>))
 import Control.Concurrent.Async (async, mapConcurrently)
-import Control.Exception (ErrorCall (..), throwIO, try)
+import Control.Concurrent.MVar (modifyMVar_, newMVar, withMVar)
+import Control.Exception (ErrorCall (..), evaluate, finally, throwIO, try)
 import Control.Monad (forM, forM_, unless, when)
 import Data.Aeson (Value (..))
-import Data.IORef (modifyIORef', newIORef, readIORef, writeIORef)
-import Data.List (find, findIndex)
-import Data.Maybe (fromMaybe, isNothing)
+import Data.Foldable (toList)
+import Data.List (find)
+import Data.List.NonEmpty (NonEmpty (..))
+import Data.Maybe (fromMaybe)
 import Data.Text (Text)
 import Luwu.Agent.Config
 import Luwu.Agent.Event
 import Luwu.Agent.Runtime
-import Luwu.Agent.State (defaultModel)
 import Luwu.Agent.Tool
 import Luwu.Ai.Abort
 import Luwu.Ai.Content (Content (..), ToolCall (..))
@@ -137,8 +138,9 @@ runAgentLoop ::
   Maybe AbortSignal ->
   StreamFn ->
   IO [Message c]
-runAgentLoop prompts context config emit externalSignal streamFn = do
+runAgentLoop prompts context config sink externalSignal streamFn = do
   controller <- newAbortController
+  emit <- serializedSink sink
   -- 提示之前可能需要向模型宣告工具的变化。
   initialMessages <- declareToolChanges context prompts
   let signal = fromMaybe controller.signal externalSignal
@@ -159,9 +161,10 @@ runAgentLoopContinue ::
   Maybe AbortSignal ->
   StreamFn ->
   IO [Message c]
-runAgentLoopContinue context config emit externalSignal streamFn = do
+runAgentLoopContinue context config sink externalSignal streamFn = do
   ensureContinuable context
   controller <- newAbortController
+  emit <- serializedSink sink
   let env = LoopEnv config (fromMaybe controller.signal externalSignal) emit
   emit AgentStart
   emit TurnStart
@@ -272,9 +275,12 @@ innerLoop env streamFn state hasMoreToolCalls
           env.envEmit (AgentEnd (reverse state5.stNew))
           pure (Exited state5{stLastTurn = Just turn})
         else do
-          (toolResults, terminate) <- executeCalls env state5.stContext message
+          batch <- executeCalls env state5.stContext message
           -- 工具结果本身就要带来下一次请求；没有工具调用、或整批都要求停下时才不再请求。
-          let moreToolCalls = not (null [() | ToolCallBlock _ <- message.assistantContent]) && not terminate
+          let toolResults = batchResults batch
+              moreToolCalls = case batch of
+                ToolsNeedResponse _ -> True
+                _ -> False
           let state6 =
                 state5
                   { stContext = appendToContext (map MToolResult toolResults) state5.stContext
@@ -283,11 +289,11 @@ innerLoop env streamFn state hasMoreToolCalls
               turn = completedTurn state6 message toolResults
           decision <- runFinishTurn env turn
           env.envEmit (TurnEnd message toolResults)
-          if decision == Just EndTurn
-            then do
+          case decision of
+            Just EndTurn -> do
               env.envEmit (AgentEnd (reverse state6.stNew))
               pure (Exited state6{stLastTurn = Just turn})
-            else do
+            _ -> do
               pending <- drainQueue state6.stConfig.getSteeringMessages
               -- 工具结果或转向消息已经带来下一次请求时，@finishTurn@ 的"继续"算被满足。
               let explicit = decision == Just ContinueTurn && not moreToolCalls && null pending
@@ -412,15 +418,16 @@ drainQueue = maybe (pure []) id
 这样重放的结果恰好是 @context.tools@。否则在第一条非系统消息之前插入一条新的系统消息。
 -}
 declareToolChanges :: AgentContext c -> [Message c] -> IO [Message c]
-declareToolChanges context pendingMessages = case systemIndex of
-  Nothing -> insertUpdate
-  Just index -> pure (rewriteSystem index)
+declareToolChanges context pendingMessages = case break isSystem (reverse pendingMessages) of
+  (after, MSystem system : before) ->
+    let prefix = reverse before
+        suffix = reverse after
+        replaceSystem message = prefix ++ (MSystem message : suffix)
+        -- 最后一条系统消息原有的工具字段不参与比较。
+        baseline = replaceSystem (withToolChanges system noToolChanges)
+     in pure (replaceSystem (withToolChanges system (changesFrom baseline)))
+  _ -> insertUpdate
  where
-  -- 待处理消息里的最后一条系统消息。
-  systemIndex = case [index | (index, MSystem _) <- zip [0 :: Int ..] pendingMessages] of
-    [] -> Nothing
-    indices -> Just (last indices)
-
   changesFrom baseline =
     getToolStateChanges
       (getCurrentTools (context.messages ++ baseline))
@@ -441,29 +448,7 @@ declareToolChanges context pendingMessages = case systemIndex of
                   , toolsRemoved = Nothing
                   , timestamp = now
                   }
-              index = fromMaybe (length pendingMessages) (findIndex (not . isSystem) pendingMessages)
-          pure
-            ( take index pendingMessages
-                ++ [MSystem (withToolChanges message changes)]
-                ++ drop index pendingMessages
-            )
-
-  -- 待处理的系统消息的原始意图不参与比较，所以先清掉它的工具字段再求差异。
-  rewriteSystem index = case pendingMessages !! index of
-    MSystem pending ->
-      let baseline =
-            [ if k == index then MSystem (withToolChanges pending noToolChanges) else message
-            | (k, message) <- zip [0 ..] pendingMessages
-            ]
-          changes = changesFrom baseline
-       in if isUnchanged changes && isNothing pending.toolsAdded && isNothing pending.toolsRemoved
-            then -- 调用者的消息已经声明没有工具变化：保留它原来的对象。
-              pendingMessages
-            else
-              [ if k == index then MSystem (withToolChanges pending changes) else message
-              | (k, message) <- zip [0 ..] pendingMessages
-              ]
-    _ -> pendingMessages
+          pure (MSystem (withToolChanges message changes) : pendingMessages)
 
   isSystem (MSystem _) = True
   isSystem _ = False
@@ -549,7 +534,6 @@ streamAssistantResponse env streamFn state = do
 -- | 工具执行过一次的结果，尚未经 @afterToolCall@ 覆盖。
 data Executed = Executed
   { executedResult :: ToolResult
-  , executedIsError :: Bool
   , executedDuration :: Maybe Milliseconds
   }
 
@@ -557,7 +541,6 @@ data Executed = Executed
 data Finalized = Finalized
   { finalizedCall :: ToolCall
   , finalizedResult :: ToolResult
-  , finalizedIsError :: Bool
   , finalizedDuration :: Maybe Milliseconds
   }
 
@@ -566,14 +549,25 @@ data Preparation
   = Immediate ToolCall ToolResult
   | Ready SomePrepared
 
+-- | 空批次、等待模型接收工具结果，或整批要求停下。
+data ToolBatch
+  = NoToolCalls
+  | ToolsNeedResponse (NonEmpty ToolResultMessage)
+  | ToolsTerminate (NonEmpty ToolResultMessage)
+
+batchResults :: ToolBatch -> [ToolResultMessage]
+batchResults NoToolCalls = []
+batchResults (ToolsNeedResponse results) = toList results
+batchResults (ToolsTerminate results) = toList results
+
 {- | 执行一条助手消息里的全部工具调用，返回工具结果消息，以及这一批是否要求停下。
 
 输出因词元上限被截断时，消息里的每个工具调用的参数都可能是残缺的：一个也不执行，全部报错。
 有一条调用指向执行模式为 sequential 的工具时，整批按顺序执行。
 -}
-executeCalls :: LoopEnv c -> AgentContext c -> AssistantMessage -> IO ([ToolResultMessage], Bool)
+executeCalls :: LoopEnv c -> AgentContext c -> AssistantMessage -> IO ToolBatch
 executeCalls env context message
-  | message.stopReason == Completed Length = failTruncated env toolCalls
+  | Completed Length <- message.stopReason = failTruncated env toolCalls
   | sequential = executeSequentially env context message toolCalls
   | otherwise = executeConcurrently env context message toolCalls
  where
@@ -584,9 +578,9 @@ executeCalls env context message
       || any (\call -> (toolFor call >>= someToolExecutionMode) == Just Sequential) toolCalls
 
 -- | 输出被截断的消息里的工具调用一个也不执行：报告每个调用出错，让模型重新发出完整的调用。
-failTruncated :: LoopEnv c -> [ToolCall] -> IO ([ToolResultMessage], Bool)
+failTruncated :: LoopEnv c -> [ToolCall] -> IO ToolBatch
 failTruncated env toolCalls = do
-  outcomes <- forM toolCalls \call -> do
+  results <- forM toolCalls \call -> do
     emitToolStart env call
     let notExecuted =
           errorToolResult
@@ -598,33 +592,33 @@ failTruncated env toolCalls = do
           Finalized
             { finalizedCall = call
             , finalizedResult = notExecuted
-            , finalizedIsError = True
             , finalizedDuration = Nothing
             }
     emitToolEnd env outcome
-    outcome <$ emitToolResult env outcome
-  finishBatch outcomes
+    emitToolResult env outcome
+  pure (finishBatch False results)
 
 -- | 逐个准备、执行、收尾。每个调用的结束事件与工具结果消息在下一个调用开始之前发出。
 executeSequentially ::
-  LoopEnv c -> AgentContext c -> AssistantMessage -> [ToolCall] -> IO ([ToolResultMessage], Bool)
+  LoopEnv c -> AgentContext c -> AssistantMessage -> [ToolCall] -> IO ToolBatch
 executeSequentially env context message toolCalls = do
   outcomes <- forM toolCalls \call -> do
     emitToolStart env call
     outcome <- runOne env context message call
     emitToolEnd env outcome
-    outcome <$ emitToolResult env outcome
-  finishBatch outcomes
+    result <- emitToolResult env outcome
+    pure (outcome.finalizedResult.terminate, result)
+  pure (finishBatch (all fst outcomes) (map snd outcomes))
 
 {- | 依次预检，然后并发执行允许并发的调用。
 结束事件按完成的顺序发出；工具结果消息稍后按助手消息里的先后顺序发出。
 -}
 executeConcurrently ::
-  LoopEnv c -> AgentContext c -> AssistantMessage -> [ToolCall] -> IO ([ToolResultMessage], Bool)
+  LoopEnv c -> AgentContext c -> AssistantMessage -> [ToolCall] -> IO ToolBatch
 executeConcurrently env context message toolCalls = do
   tasks <- forM toolCalls \call -> do
     emitToolStart env call
-    preparation <- prepareToolCall env context message call
+    preparation <- prepareToolCall env.envConfig.beforeToolCall env.envSignal context.tools context message call
     case preparation of
       Immediate blockedCall result -> do
         let outcome = immediateOutcome blockedCall result
@@ -641,22 +635,22 @@ executeConcurrently env context message toolCalls = do
               pure outcome
             else do
               executed <- executeTimed env.envSignal (emitToolUpdate env call) prepared
-              outcome <- finalizeToolCall env context message prepared executed
+              outcome <- finalizeToolCall env.envConfig.afterToolCall env.envSignal context message prepared executed
               emitToolEnd env outcome
               pure outcome
   outcomes <- mapConcurrently id tasks
-  mapM_ (emitToolResult env) outcomes
-  finishBatch outcomes
+  results <- traverse (emitToolResult env) outcomes
+  pure (finishBatch (all (\outcome -> outcome.finalizedResult.terminate) outcomes) results)
 
 -- | 准备、执行、收尾一次调用。
 runOne :: LoopEnv c -> AgentContext c -> AssistantMessage -> ToolCall -> IO Finalized
 runOne env context message call = do
-  preparation <- prepareToolCall env context message call
+  preparation <- prepareToolCall env.envConfig.beforeToolCall env.envSignal context.tools context message call
   case preparation of
     Immediate blockedCall result -> pure (immediateOutcome blockedCall result)
     Ready prepared -> do
       executed <- executeTimed env.envSignal (emitToolUpdate env call) prepared
-      finalizeToolCall env context message prepared executed
+      finalizeToolCall env.envConfig.afterToolCall env.envSignal context message prepared executed
 
 -- | 准备阶段直接定案的调用：按出错报告，没有耗时。
 immediateOutcome :: ToolCall -> ToolResult -> Finalized
@@ -664,39 +658,36 @@ immediateOutcome call result =
   Finalized
     { finalizedCall = call
     , finalizedResult = result
-    , finalizedIsError = True
     , finalizedDuration = Nothing
     }
 
--- | 发出工具结果消息，并给出这一批是否要求停下。
-finishBatch :: [Finalized] -> IO ([ToolResultMessage], Bool)
-finishBatch outcomes = do
-  results <- mapM toolResultMessageOf outcomes
-  -- 只有这一批的每个结果都要求停下时才停下。
-  pure (results, not (null outcomes) && all finalizedTerminate outcomes)
- where
-  finalizedTerminate outcome = outcome.finalizedResult.terminate
+-- | 只有非空批次的每个结果都要求停下时才停下。
+finishBatch :: Bool -> [ToolResultMessage] -> ToolBatch
+finishBatch _ [] = NoToolCalls
+finishBatch terminate (result : results)
+  | terminate = ToolsTerminate (result :| results)
+  | otherwise = ToolsNeedResponse (result :| results)
 
 {- | 准备一次调用：找工具，修补并校验参数，调用 @beforeToolCall@。
 
 任何一步失败都直接定案为出错的结果：被中止、找不到工具、参数无效、被钩子拦截，或钩子抛出异常。
 -}
-prepareToolCall :: LoopEnv c -> AgentContext c -> AssistantMessage -> ToolCall -> IO Preparation
-prepareToolCall env context requesting toolCall = do
-  aborted <- isAborted env.envSignal
+prepareToolCall :: Maybe (BeforeToolCall c) -> AbortSignal -> [SomeTool] -> AgentContext c -> AssistantMessage -> ToolCall -> IO Preparation
+prepareToolCall beforeHook signal tools context requesting toolCall = do
+  aborted <- isAborted signal
   if aborted
     then pure (Immediate toolCall (errorToolResult "Operation aborted"))
-    else case find ((== toolCall.toolCallName) . someToolName) context.tools of
+    else case find ((== toolCall.toolCallName) . someToolName) tools of
       Nothing -> pure (Immediate toolCall (errorToolResult ("Tool " <> toolCall.toolCallName <> " not found")))
       Just tool -> do
-        prepared <- try (prepareSome tool toolCall)
+        prepared <- try (prepareSome tool toolCall >>= evaluate)
         case prepared of
           Left exception ->
             rethrowIfAsync exception (pure (Immediate toolCall (errorToolResult (exceptionMessage exception))))
           Right (Left message) -> pure (Immediate toolCall (errorToolResult message))
           Right (Right somePrepared) -> runBeforeHook somePrepared
  where
-  runBeforeHook somePrepared = case env.envConfig.beforeToolCall of
+  runBeforeHook somePrepared = case beforeHook of
     Nothing -> pure (Ready somePrepared)
     Just hook -> do
       decision <-
@@ -708,19 +699,26 @@ prepareToolCall env context requesting toolCall = do
                   (somePreparedArguments somePrepared)
                   context
               )
-              env.envSignal
+              signal
+              >>= evaluate
           )
       case decision of
         Left exception ->
           rethrowIfAsync exception (pure (Immediate toolCall (errorToolResult (exceptionMessage exception))))
         Right before -> do
-          abortedAgain <- isAborted env.envSignal
+          abortedAgain <- isAborted signal
           if abortedAgain
             then pure (Immediate toolCall (errorToolResult "Operation aborted"))
-            else pure case before of
-              Proceed -> Ready somePrepared
-              RewriteArguments arguments -> Ready (rewriteSomeArguments arguments somePrepared)
-              Block reason terminate -> Immediate toolCall (blocked reason terminate)
+            else case before of
+              Proceed -> pure (Ready somePrepared)
+              RewriteArguments arguments -> do
+                rewritten <- try (evaluate (rewriteSomeArguments arguments somePrepared))
+                case rewritten of
+                  Left exception -> rethrowIfAsync exception (pure (invalid (exceptionMessage exception)))
+                  Right checked -> pure (either invalid Ready checked)
+              Block reason terminate -> pure (Immediate toolCall (blocked reason terminate))
+
+  invalid = Immediate toolCall . errorToolResult
 
   -- 被拦截的调用按出错报告；它可以要求在本批工具之后停下。
   blocked reason terminate =
@@ -728,27 +726,22 @@ prepareToolCall env context requesting toolCall = do
 
 {- | 执行一次已校验的调用并计时。
 
-@execute@ 期间报告的部分结果在它结束之后才逐个交给 @deliver@，之后的报告被忽略；
-耗时只量 @execute@ 本身。工具抛出的异常成为出错的结果；异步异常原样放行。
+部分结果在 @execute@ 期间交付；关闭时等已进入的回调结束，之后到达的报告被忽略。
+工具抛出的异常成为出错的结果；异步异常原样放行。
 -}
 executeTimed :: AbortSignal -> (ToolResult -> IO ()) -> SomePrepared -> IO Executed
 executeTimed signal deliver somePrepared = do
   started <- monotonicMilliseconds
-  partials <- newIORef []
-  accepting <- newIORef True
-  let collect partial = do
-        stillAccepting <- readIORef accepting
-        when stillAccepting (modifyIORef' partials (partial :))
-  outcome <- try (executeSomePrepared somePrepared signal (ToolUpdate collect))
+  accepting <- newMVar True
+  let collect partial =
+        withMVar accepting \stillAccepting -> when stillAccepting (deliver partial)
+  outcome <- try (executeSomePrepared somePrepared signal (ToolUpdate collect) `finally` modifyMVar_ accepting (const (pure False)))
   ended <- monotonicMilliseconds
-  writeIORef accepting False
-  collected <- reverse <$> readIORef partials
-  forM_ collected deliver
   let duration = Just (max 0 (ended - started))
   case outcome of
-    Right result -> pure (Executed result result.isError duration)
+    Right result -> pure (Executed result duration)
     Left exception ->
-      rethrowIfAsync exception (pure (Executed (errorToolResult (exceptionMessage exception)) True duration))
+      rethrowIfAsync exception (pure (Executed (errorToolResult (exceptionMessage exception)) duration))
 
 -- | 设置或清除"本批工具之后停下"的提示。
 withTerminate :: Bool -> ToolResult -> ToolResult
@@ -760,8 +753,8 @@ withTerminate terminate result = result{Luwu.Agent.Tool.terminate = terminate}
 钩子抛出异常时，结果换成出错的结果。
 -}
 finalizeToolCall ::
-  LoopEnv c -> AgentContext c -> AssistantMessage -> SomePrepared -> Executed -> IO Finalized
-finalizeToolCall env context requesting somePrepared executed = case env.envConfig.afterToolCall of
+  Maybe (AfterToolCall c) -> AbortSignal -> AgentContext c -> AssistantMessage -> SomePrepared -> Executed -> IO Finalized
+finalizeToolCall afterHook signal context requesting somePrepared executed = case afterHook of
   Nothing -> pure (fromExecuted executed)
   Just hook -> do
     overrides <-
@@ -772,10 +765,10 @@ finalizeToolCall env context requesting somePrepared executed = case env.envConf
               , toolCall = somePreparedCall somePrepared
               , args = somePreparedArguments somePrepared
               , result = executed.executedResult
-              , isError = executed.executedIsError
+              , isError = executed.executedResult.isError
               , context = context
               }
-            env.envSignal
+            signal
         )
     case overrides of
       Left exception ->
@@ -783,7 +776,7 @@ finalizeToolCall env context requesting somePrepared executed = case env.envConf
           exception
           ( pure
               ( fromExecuted
-                  executed{executedResult = errorToolResult (exceptionMessage exception), executedIsError = True}
+                  executed{executedResult = errorToolResult (exceptionMessage exception)}
               )
           )
       Right Nothing -> pure (fromExecuted executed)
@@ -792,7 +785,6 @@ finalizeToolCall env context requesting somePrepared executed = case env.envConf
           ( fromExecuted
               executed
                 { executedResult = applyOverrides after executed.executedResult
-                , executedIsError = fromMaybe executed.executedIsError after.isError
                 }
           )
  where
@@ -800,7 +792,6 @@ finalizeToolCall env context requesting somePrepared executed = case env.envConf
     Finalized
       { finalizedCall = somePreparedCall somePrepared
       , finalizedResult = current.executedResult
-      , finalizedIsError = current.executedIsError
       , finalizedDuration = current.executedDuration
       }
 
@@ -815,6 +806,7 @@ applyOverrides after result =
         (Nothing, Just _) -> Nothing
         (Nothing, Nothing) -> result.structuredContent
     , Luwu.Agent.Tool.usage = after.usage <|> result.usage
+    , Luwu.Agent.Tool.isError = fromMaybe result.isError after.isError
     , Luwu.Agent.Tool.terminate = fromMaybe result.terminate after.terminate
     }
 
@@ -830,7 +822,7 @@ toolResultMessageOf outcome = do
       , details = outcome.finalizedResult.details
       , usage = outcome.finalizedResult.usage
       , nestedCalls = Nothing
-      , isError = outcome.finalizedIsError
+      , isError = outcome.finalizedResult.isError
       , timestamp = now
       , durationMs = outcome.finalizedDuration
       }
@@ -850,15 +842,16 @@ emitToolEnd env outcome =
         outcome.finalizedCall.toolCallId
         outcome.finalizedCall.toolCallName
         outcome.finalizedResult
-        outcome.finalizedIsError
+        outcome.finalizedResult.isError
         outcome.finalizedDuration
     )
 
-emitToolResult :: LoopEnv c -> Finalized -> IO ()
+emitToolResult :: LoopEnv c -> Finalized -> IO ToolResultMessage
 emitToolResult env outcome = do
   message <- toolResultMessageOf outcome
   env.envEmit (MessageStart (MToolResult message))
   env.envEmit (MessageEnd (MToolResult message))
+  pure message
 
 --------------------------------------------------------------------------------
 -- 单独运行一次工具调用
@@ -888,11 +881,6 @@ data AgentToolCallOutcome = AgentToolCallOutcome
   -- ^ @execute@ 的毫秒耗时；工具没有运行时没有。
   }
 
--- | 只带钩子的配置：'runToolCall' 不向模型请求，其余字段无关紧要。
-hooksConfig ::
-  Maybe (BeforeToolCall c) -> Maybe (AfterToolCall c) -> AgentLoopConfig c -> AgentLoopConfig c
-hooksConfig before after config = config{Luwu.Agent.Config.beforeToolCall = before, Luwu.Agent.Config.afterToolCall = after}
-
 {- | 用与模型发出的调用相同的步骤运行一次工具调用：修补参数、按模式校验、@beforeToolCall@、执行、
 @afterToolCall@。不发出事件，也不加入消息。工具调用其他工具时用它，钩子（例如权限检查）对那些调用同样生效。
 
@@ -902,22 +890,17 @@ hooksConfig before after config = config{Luwu.Agent.Config.beforeToolCall = befo
 runToolCall :: ToolCall -> RunToolCallOptions c -> IO AgentToolCallOutcome
 runToolCall toolCall options = do
   controller <- newAbortController
-  let env =
-        LoopEnv
-          { envConfig = hooksConfig options.beforeToolCall options.afterToolCall (agentLoopConfig defaultModel (\_ -> pure []))
-          , envSignal = fromMaybe controller.signal options.signal
-          , envEmit = \_ -> pure ()
-          }
-  preparation <- prepareToolCall env options.context options.assistantMessage toolCall
+  let signal = fromMaybe controller.signal options.signal
+  preparation <- prepareToolCall options.beforeToolCall signal options.tools options.context options.assistantMessage toolCall
   outcome <- case preparation of
     Immediate blockedCall result -> pure (immediateOutcome blockedCall result)
     Ready prepared -> do
-      executed <- executeTimed env.envSignal (fromMaybe (\_ -> pure ()) options.onUpdate) prepared
-      finalizeToolCall env options.context options.assistantMessage prepared executed
+      executed <- executeTimed signal (fromMaybe (\_ -> pure ()) options.onUpdate) prepared
+      finalizeToolCall options.afterToolCall signal options.context options.assistantMessage prepared executed
   pure
     AgentToolCallOutcome
       { outcomeCall = outcome.finalizedCall
       , outcomeResult = outcome.finalizedResult
-      , outcomeIsError = outcome.finalizedIsError
+      , outcomeIsError = outcome.finalizedResult.isError
       , outcomeDuration = outcome.finalizedDuration
       }

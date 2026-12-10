@@ -10,43 +10,17 @@ license-file:       LICENSE
 author:             xiaoshihou514
 maintainer:         xiaoshihou@tutamail.com
 build-type:         Simple
-tested-with:        GHC ==9.6.7 || ==9.12.2
+tested-with:        GHC ==9.12.4 || ==9.14.2
 
 -- 各包共用的构建设置。Cabal 不支持跨文件引入 common stanza，所以三个包文件里各有一份；
 -- 修改时请同步 luwu-ai/luwu-ai.cabal 与 luwu-schema/luwu-schema.cabal。
 common shared
-  default-language: Haskell2010
+  default-language: GHC2024
   default-extensions:
-    BangPatterns
     BlockArguments
-    DataKinds
-    DeriveAnyClass
-    DeriveFoldable
-    DeriveFunctor
-    DeriveGeneric
-    DerivingStrategies
-    DisambiguateRecordFields
     DuplicateRecordFields
-    FlexibleContexts
-    FlexibleInstances
-    GADTs
-    GeneralizedNewtypeDeriving
-    ImportQualifiedPost
-    LambdaCase
-    MultiParamTypeClasses
-    NamedFieldPuns
-    NumericUnderscores
     OverloadedRecordDot
     OverloadedStrings
-    RankNTypes
-    RecordWildCards
-    ScopedTypeVariables
-    StandaloneDeriving
-    TupleSections
-    TypeApplications
-    TypeFamilies
-    TypeOperators
-    ViewPatterns
   ghc-options:
     -Wall
     -Werror
@@ -76,19 +50,15 @@ library
     Luwu.Agent.State
     Luwu.Agent.Tool
   build-depends:
-    , aeson >=2.2 && <2.4
+    , aeson >=2.2.5.1 && <2.4
     , async >=2.2.4 && <2.3
-    , base >=4.18 && <5
+    , base >=4.20 && <5
     , bytestring >=0.11 && <0.13
     , containers >=0.6.7 && <0.9
-    , deepseq >=1.4 && <1.6
-    , exceptions >=0.10 && <0.11
     , luwu-ai
     , luwu-schema
     , stm >=2.5 && <2.6
     , text >=2.0 && <2.2
-    , time >=1.12 && <1.16
-    , unordered-containers >=0.2.19 && <0.3
   ghc-options:      -O2
 
 -- 通过 HTTP 与 pi 代理服务端通信的流函数。与核心库分离，避免核心库背负网络与 TLS 依赖。
@@ -99,12 +69,12 @@ library proxy
   exposed-modules:
     Luwu.Proxy.Http
   build-depends:
-    , aeson >=2.2 && <2.4
-    , base >=4.18 && <5
+    , aeson >=2.2.5.1 && <2.4
+    , base >=4.20 && <5
     , bytestring >=0.11 && <0.13
     , case-insensitive >=1.2 && <1.3
     , http-client >=0.7.14 && <0.8
-    , http-client-tls >=0.3.6.4 && <0.5
+    , http-client-tls >=0.4 && <0.5
     , http-types >=0.12 && <0.13
     , luwu
     , luwu-ai
@@ -121,15 +91,13 @@ test-suite test
     Luwu.Proxy.ProxySpec
     Luwu.Proxy.HttpSpec
     Luwu.TestSupport
-  build-tool-depends: hspec-discover:hspec-discover >=2.10
+  build-tool-depends: hspec-discover:hspec-discover >=2.10 && <2.12
   build-depends:
-    , aeson >=2.2 && <2.4
+    , aeson >=2.2.5.1 && <2.4
     , async >=2.2.4 && <2.3
-    , base >=4.18 && <5
+    , base >=4.20 && <5
     , bytestring >=0.11 && <0.13
     , containers >=0.6.7 && <0.9
-    , directory >=1.3.7 && <1.4
-    , filepath >=1.4.2 && <1.6
     , hspec >=2.10 && <2.12
     , http-client >=0.7.14 && <0.8
     , luwu
@@ -137,18 +105,15 @@ test-suite test
     , luwu-ai
     , luwu-schema
     , network >=3.1 && <4
-    , stm >=2.5 && <2.6
     , text >=2.0 && <2.2
-    , time >=1.12 && <1.16
-    , unordered-containers >=0.2.19 && <0.3
 
 executable luwu-example
   import:           shared
   hs-source-dirs:   example
   main-is:          Main.hs
   build-depends:
-    , aeson >=2.2 && <2.4
-    , base >=4.18 && <5
+    , aeson >=2.2.5.1 && <2.4
+    , base >=4.20 && <5
     , luwu
     , luwu-ai
     , luwu-schema

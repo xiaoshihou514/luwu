@@ -7,12 +7,13 @@
 #   scripts/format.sh 文件…      只处理给出的文件（可与 --check 连用）
 #
 # fourmolu 只能从 .cabal 文件里得知已登记模块的 default-extensions；还没登记进 .cabal 的文件
-# 解析不了。所以这里把 luwu.cabal 的 common shared 一节里的扩展一律经 -o -X 传给它；
+# 解析不了。所以这里把 luwu.cabal 的 common shared 一节里的语言版本和扩展经 -o -X 传给它；
 # 三个包文件里的那一节保持一致即可。
 set -eu
 cd "$(dirname "$0")/.."
 
 extensions=$(awk '
+  /^  default-language:/ { printf " -o -X%s", $2 }
   /^  default-extensions:/ { inside = 1; next }
   inside && /^    [A-Za-z]/ { printf " -o -X%s", $1; next }
   inside { exit }

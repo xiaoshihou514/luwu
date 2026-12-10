@@ -1,6 +1,6 @@
 module Luwu.Agent.AgentSpec (spec) where
 
-import Control.Concurrent.Async (async, poll, wait)
+import Control.Concurrent.Async (AsyncCancelled (..), async, cancel, poll, wait, withAsync)
 import Control.Concurrent.MVar
 import Control.Exception (ErrorCall (..), throwIO, try)
 import Control.Monad (forM_, void, when)
@@ -30,6 +30,7 @@ import Luwu.Ai.Time (Timestamp (..))
 import Luwu.Ai.Tool (Tool (..), ToolReference (..))
 import Luwu.Ai.Transcript (TranscriptContext (messages), getCurrentSystemMessage)
 import Luwu.TestSupport
+import System.Timeout (timeout)
 import Test.Hspec
 import Prelude
 
@@ -238,6 +239,28 @@ spec = do
       -- 没有运行时立即返回。
       waitForIdle agent `shouldReturn` ()
 
+    it "取消卡在 agent_end 监听器上的运行后，清掉运行状态并可以再次提示" $ do
+      (agent, _) <- newAgentWith [doneWith (assistantOf [mkText "first"]), doneWith (assistantOf [mkText "second"])]
+      listenerStarted <- newEmptyMVar
+      releaseListener <- newEmptyMVar
+      unsubscribe <- subscribe agent \event _ -> case event of
+        AgentEnd _ -> putMVar listenerStarted () >> takeMVar releaseListener
+        _ -> pure ()
+      withAsync (prompt agent (TextPrompt "first" [])) \run -> do
+        timeout 5_000_000 (readMVar listenerStarted) `shouldReturn` Just ()
+        ((.isStreaming) <$> agentState agent) `shouldReturn` True
+        cancel run
+        wait run `shouldThrow` \AsyncCancelled -> True
+      timeout 5_000_000 (waitForIdle agent) `shouldReturn` Just ()
+      (isNothing <$> agentSignal agent) `shouldReturn` True
+      state <- agentState agent
+      state.isStreaming `shouldBe` False
+      state.streamingMessage `shouldBe` Nothing
+      state.pendingToolCalls `shouldBe` Set.empty
+      unsubscribe
+      prompt agent (TextPrompt "second" [])
+      rolesInState agent `shouldReturn` ["user", "assistant", "user", "assistant"]
+
     it "中止当前运行：流函数收到中止信号后以失败结束，之后还能继续运行" $ do
       calls <- newIORef (0 :: Int)
       let respond _model _context options = do
@@ -330,6 +353,34 @@ spec = do
     it "对话记录为空时无从续跑" $ do
       agent <- newAgent (defaultOptions unusedStream) :: IO (Agent ())
       continueRun agent `shouldThrow` \exception -> exception == NoMessagesToContinueFrom
+
+    it "两次续跑争用同一个运行权，被拒绝的一次不拿走排队消息" $ do
+      (agent, responses) <- newAgentWith [doneWith (assistantOf [mkText "first"]), doneWith (assistantOf [mkText "second"])]
+      setMessages agent [userOf "previous", MAssistant (assistantOf [mkText "done"])]
+      steer agent (userOf "first steering")
+      steer agent (userOf "second steering")
+      launch <- newEmptyMVar
+      started <- newEmptyMVar
+      release <- newEmptyMVar
+      rejected <- newEmptyMVar
+      _ <- subscribe agent \event _ -> case event of
+        AgentStart -> void (tryPutMVar started ()) >> readMVar release
+        _ -> pure ()
+      let attempt = do
+            readMVar launch
+            try @AgentError (continueRun agent) >>= either (putMVar rejected) pure
+      withAsync attempt \first -> withAsync attempt \second -> do
+        putMVar launch ()
+        timeout 5_000_000 (readMVar started) `shouldReturn` Just ()
+        timeout 5_000_000 (readMVar rejected)
+          `shouldReturn` Just (AgentBusy "Agent is already processing. Wait for completion before continuing.")
+        peekQueuedMessages agent `shouldReturn` [userOf "second steering"]
+        putMVar release ()
+        wait first
+        wait second
+      requests <- contextsOf responses
+      [[userTextOf message | message@MUser{} <- request] | request <- requests]
+        `shouldBe` [["previous", "first steering"], ["previous", "first steering", "second steering"]]
 
     it "最后一条是助手消息且没有排队的消息时，不能续跑" $ do
       (agent, _) <- newAgentWith [doneWith (assistantOf [mkText "done"])]

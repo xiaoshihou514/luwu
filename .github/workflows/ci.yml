@@ -5,7 +5,10 @@ on:
     branches: [main]
   pull_request:
 
-# 同一分支上新的提交取消尚未开始的旧运行。
+permissions:
+  contents: read
+
+# 同一分支上的新提交取消旧运行。
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
@@ -17,18 +20,21 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        ghc: ["9.12.2", "9.6.7"]
+        ghc: ["9.14.2", "9.12.4"]
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
 
-      - uses: haskell-actions/setup@v2
+      - uses: haskell-actions/setup@v2.13.0
         id: setup
         with:
           ghc-version: ${{ matrix.ghc }}
+          cabal-version: "3.18.2.0"
           cabal-update: true
 
       - name: 缓存 cabal store
-        uses: actions/cache@v4
+        uses: actions/cache@v6.1.0
         with:
           path: ${{ steps.setup.outputs.cabal-store }}
           key: ${{ runner.os }}-ghc-${{ matrix.ghc }}-${{ hashFiles('**/*.cabal', 'cabal.project') }}
@@ -39,13 +45,15 @@ jobs:
         run: cabal build all -j2
 
       - name: 测试
-        run: cabal test all
+        run: cabal test all -j2
 
   format:
     name: 格式
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
 
       - name: 安装 fourmolu
         run: |
