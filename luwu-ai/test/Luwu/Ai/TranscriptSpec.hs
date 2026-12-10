@@ -72,7 +72,7 @@ schemaRequired = "required" .= [String "q"]
 systemOf :: Int -> Text -> SystemMessage
 systemOf at text =
   SystemMessage
-    { content = PromptText text
+    { systemContent = PromptText text
     , sections = Nothing
     , toolsAdded = Nothing
     , toolsRemoved = Nothing
@@ -88,14 +88,14 @@ withSections updates message = message{sections = Just (SectionUpdates updates)}
 
 -- | 给系统消息加上新增的工具。
 adding :: [Tool] -> SystemMessage -> SystemMessage
-adding added SystemMessage{content, sections, toolsRemoved, timestamp} =
-  SystemMessage{content, sections, toolsAdded = Just added, toolsRemoved, timestamp}
+adding added SystemMessage{systemContent = content, sections, toolsRemoved, timestamp} =
+  SystemMessage{systemContent = content, sections, toolsAdded = Just added, toolsRemoved, timestamp}
 
 -- | 给系统消息加上移除的工具，按名字。
 removing :: [Text] -> SystemMessage -> SystemMessage
-removing names SystemMessage{content, sections, toolsAdded, timestamp} =
+removing names SystemMessage{systemContent = content, sections, toolsAdded, timestamp} =
   SystemMessage
-    { content
+    { systemContent = content
     , sections
     , toolsAdded
     , toolsRemoved = Just (map ToolReference names)
@@ -261,7 +261,7 @@ spec = describe "对话记录" $ do
         [MSystem (systemOf 0 ""), MSystem (systemOf 1 ""), MSystem (systemOf 2 "late")]
         `shouldBe` Just (systemOf 0 "late")
     it "getCurrentSystemMessage 把文本块按换行拼接成指令，带签名的块也一样" $ do
-      let blocks = (systemOf 0 ""){content = PromptBlocks [TextContent "line 1" Nothing, TextContent "line 2" (Just "sig")]}
+      let blocks = (systemOf 0 ""){systemContent = PromptBlocks [TextContent "line 1" Nothing, TextContent "line 2" (Just "sig")]}
       getCurrentSystemMessage [MSystem blocks, MSystem (systemOf 1 "more")]
         `shouldBe` Just (systemOf 0 "line 1\nline 2\n\nmore")
     it "collapseSystemMessages 只在重放出的开头消息之后保留非系统消息，再折叠一次结果不变" $ do

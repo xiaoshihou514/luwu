@@ -482,7 +482,7 @@ normalizePromptInput now = \case
   TextPrompt text images ->
     [ MUser
         UserMessage
-          { content = case images of
+          { userContent = case images of
               [] -> UserText text
               _ -> UserBlocks (TextBlock (TextContent text Nothing) : map ImageBlock images)
           , timestamp = now

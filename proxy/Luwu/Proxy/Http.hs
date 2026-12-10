@@ -8,6 +8,7 @@ module Luwu.Proxy.Http (
   HttpFetchAborted (..),
   httpFetch,
   newTlsManager,
+  streamProxyHttp,
 ) where
 
 import Control.Concurrent (myThreadId, throwTo)
@@ -23,7 +24,11 @@ import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Text.Encoding (decodeUtf8, encodeUtf8)
 import Luwu.Ai.Abort (isAborted, onAbort)
+import Luwu.Ai.EventStream (AssistantMessageEventStream)
 import Luwu.Ai.Http (FetchFunction, HttpRequest (..), HttpResponse (..))
+import Luwu.Ai.Model (Model)
+import Luwu.Ai.Transcript (TranscriptContext)
+import Luwu.Proxy (ProxyStreamOptions, streamProxy)
 import Network.HTTP.Client qualified as H
 import Network.HTTP.Client.TLS qualified as TLS
 import Network.HTTP.Types qualified as W
@@ -128,3 +133,8 @@ toFetchHeaders headers =
 -- | 带 TLS 的连接管理器（默认设置）。创建的代价不小，整个程序共用一个。
 newTlsManager :: IO H.Manager
 newTlsManager = TLS.newTlsManager
+
+-- | 经由代理服务器的流函数，请求经 @manager@ 发出。
+streamProxyHttp ::
+  H.Manager -> Model -> TranscriptContext -> ProxyStreamOptions -> IO AssistantMessageEventStream
+streamProxyHttp manager = streamProxy (httpFetch manager)

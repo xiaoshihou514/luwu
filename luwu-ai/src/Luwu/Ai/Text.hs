@@ -26,7 +26,7 @@ sectionUpdates message = maybe [] sectionEntries message.sections
 getSystemMessageText :: SystemMessage -> Text
 getSystemMessageText message =
   T.intercalate "\n\n" . filter (not . T.null) $
-    systemContentText message.content : [value | (_, Just value) <- sectionUpdates message]
+    systemContentText message.systemContent : [value | (_, Just value) <- sectionUpdates message]
 
 {- | 渲染对话中途的一条系统消息，供原样接受中途系统消息的接口使用。
 小节的增删按名字说明，便于模型把它与最初的提示词对应起来。这种措辞只在请求时使用，版本间可能变化。
@@ -34,7 +34,7 @@ getSystemMessageText message =
 renderSystemMessageUpdate :: SystemMessage -> Text
 renderSystemMessageUpdate message =
   T.intercalate "\n\n" $
-    filter (not . T.null) [systemContentText message.content]
+    filter (not . T.null) [systemContentText message.systemContent]
       ++ [ case value of
              Nothing -> "Removed system prompt section \"" <> name <> "\"."
              Just text -> "Updated system prompt section \"" <> name <> "\":\n\n" <> text

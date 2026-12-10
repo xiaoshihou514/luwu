@@ -273,6 +273,8 @@ innerLoop env streamFn state hasMoreToolCalls
           pure (Exited state5{stLastTurn = Just turn})
         else do
           (toolResults, terminate) <- executeCalls env state5.stContext message
+          -- 工具结果本身就要带来下一次请求；没有工具调用、或整批都要求停下时才不再请求。
+          let moreToolCalls = not (null [() | ToolCallBlock _ <- message.assistantContent]) && not terminate
           let state6 =
                 state5
                   { stContext = appendToContext (map MToolResult toolResults) state5.stContext
@@ -288,12 +290,12 @@ innerLoop env streamFn state hasMoreToolCalls
             else do
               pending <- drainQueue state6.stConfig.getSteeringMessages
               -- 工具结果或转向消息已经带来下一次请求时，@finishTurn@ 的"继续"算被满足。
-              let explicit = decision == Just ContinueTurn && not terminate && null pending
+              let explicit = decision == Just ContinueTurn && not moreToolCalls && null pending
               innerLoop
                 env
                 streamFn
                 state6{stLastTurn = Just turn, stExplicit = explicit, stPending = pending}
-                (not terminate)
+                moreToolCalls
   | otherwise = pure (Continue state)
 
 -- | 一轮开始之前：用 @prepareNextTurn@ 的返回值替换状态，并拾取等待中的转向消息。
@@ -433,7 +435,7 @@ declareToolChanges context pendingMessages = case systemIndex of
           now <- currentTimestamp
           let message =
                 SystemMessage
-                  { content = PromptText ""
+                  { systemContent = PromptText ""
                   , sections = Nothing
                   , toolsAdded = Nothing
                   , toolsRemoved = Nothing
@@ -575,7 +577,7 @@ executeCalls env context message
   | sequential = executeSequentially env context message toolCalls
   | otherwise = executeConcurrently env context message toolCalls
  where
-  toolCalls = [call | ToolCallBlock call <- message.content]
+  toolCalls = [call | ToolCallBlock call <- message.assistantContent]
   toolFor call = find ((== call.toolCallName) . someToolName) context.tools
   sequential =
     env.envConfig.toolExecution == Sequential
@@ -824,7 +826,7 @@ toolResultMessageOf outcome = do
     ToolResultMessage
       { toolCallId = outcome.finalizedCall.toolCallId
       , toolName = outcome.finalizedCall.toolCallName
-      , content = outcome.finalizedResult.content
+      , toolResultContent = outcome.finalizedResult.content
       , details = outcome.finalizedResult.details
       , usage = outcome.finalizedResult.usage
       , nestedCalls = Nothing

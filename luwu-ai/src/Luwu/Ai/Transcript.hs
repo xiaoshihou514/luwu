@@ -41,6 +41,8 @@ module Luwu.Ai.Transcript (
 ) where
 
 import Control.Monad (guard)
+import Data.Aeson (FromJSON (..), ToJSON (..), Value (..), withObject, (.:?))
+import Data.Aeson.KeyMap qualified as KeyMap
 import Data.Maybe (fromMaybe, isJust, listToMaybe, mapMaybe)
 import Data.Set qualified as Set
 import Data.Text (Text)
@@ -72,6 +74,16 @@ data Context = Context
 newtype TranscriptContext = TranscriptContext {messages :: [PlainMessage]}
   deriving newtype (Eq, Show)
 
+-- | JSON 形态是 @{"messages": [...]}@。
+instance ToJSON TranscriptContext where
+  toJSON context = Object (KeyMap.singleton "messages" (toJSON context.messages))
+  toEncoding = toEncoding . toJSON
+
+-- | 只读 @messages@ 字段；其余字段忽略。
+instance FromJSON TranscriptContext where
+  parseJSON = withObject "TranscriptContext" $ \obj ->
+    TranscriptContext . fromMaybe [] <$> obj .:? "messages"
+
 {- | 把 @systemPrompt@ 与 @tools@ 折叠成开头的系统消息。这是产生 'TranscriptContext' 的唯一入口，
 面向提供方的函数都要求传入它的结果。
 -}
@@ -91,7 +103,7 @@ createInitialSystemMessage systemPrompt tools = do
   guard (hasPrompt || hasTools)
   pure
     SystemMessage
-      { content = PromptText (fromMaybe "" systemPrompt)
+      { systemContent = PromptText (fromMaybe "" systemPrompt)
       , sections = Nothing
       , toolsAdded = if hasTools then tools else Nothing
       , toolsRemoved = Nothing
@@ -148,7 +160,7 @@ getCurrentSystemMessage messages = case mapMaybe asSystemMessage messages of
   first : _ ->
     Just
       SystemMessage
-        { content = PromptText (T.intercalate "\n\n" (reverse promptParts))
+        { systemContent = PromptText (T.intercalate "\n\n" (reverse promptParts))
         , sections = SectionUpdates . map (fmap Just) <$> present liveSections
         , toolsAdded = present tools
         , toolsRemoved = Nothing
@@ -178,7 +190,7 @@ replay Replay{promptParts, liveSections} message =
     , liveSections = foldl' applySection liveSections (sectionUpdates message)
     }
  where
-  text = systemContentText message.content
+  text = systemContentText message.systemContent
   applySection current (name, Nothing) = filter ((/= name) . fst) current
   applySection current (name, Just value) = setBy fst (name, value) current
 

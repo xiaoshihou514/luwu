@@ -157,7 +157,7 @@ instance FromJSON StopReason where
 按顺序重放全部系统消息，就得到当前的提示词与工具集。
 -}
 data SystemMessage = SystemMessage
-  { content :: SystemContent
+  { systemContent :: SystemContent
   -- ^ 指令文本。开头那条是基础提示词，之后的消息是补充指令。
   , sections :: Maybe SectionUpdates
   -- ^ 有名字、有顺序的提示词小节，按原样渲染在 @content@ 之后。值为 @Nothing@ 表示删除该小节。
@@ -168,6 +168,16 @@ data SystemMessage = SystemMessage
   , timestamp :: Timestamp
   }
   deriving stock (Eq, Show, Generic)
+
+-- | 四种消息共用的 JSON 选项：内容字段的键都是 @content@。
+messageOptions :: Options
+messageOptions =
+  recordOptions
+    { fieldLabelModifier = \field ->
+        if field `elem` ["systemContent", "userContent", "assistantContent", "toolResultContent"]
+          then "content"
+          else field
+    }
 
 -- | 系统消息的内容：纯文本，或带签名的文本块。
 data SystemContent
@@ -202,18 +212,18 @@ instance FromJSON SectionUpdates where
       <$> mapM (\(key, value) -> (,) (toText key) <$> parseJSON value) (KeyMap.toList obj)
 
 instance ToJSON SystemMessage where
-  toJSON = recordToJSON
-  toEncoding = recordToEncoding
+  toJSON = genericToJSON messageOptions
+  toEncoding = genericToEncoding messageOptions
 
 instance FromJSON SystemMessage where
-  parseJSON = recordParseJSON
+  parseJSON = genericParseJSON messageOptions
 
 -- | 文本内容的系统消息。
 systemMessage :: Timestamp -> Text -> Message c
 systemMessage at text =
   MSystem
     SystemMessage
-      { content = PromptText text
+      { systemContent = PromptText text
       , sections = Nothing
       , toolsAdded = Nothing
       , toolsRemoved = Nothing
@@ -226,7 +236,7 @@ systemMessage at text =
 
 -- | 用户消息。
 data UserMessage = UserMessage
-  { content :: UserMessageContent
+  { userContent :: UserMessageContent
   , timestamp :: Timestamp
   }
   deriving stock (Eq, Show, Generic)
@@ -248,15 +258,15 @@ instance FromJSON UserMessageContent where
   parseJSON v = UserBlocks <$> parseJSON v
 
 instance ToJSON UserMessage where
-  toJSON = recordToJSON
-  toEncoding = recordToEncoding
+  toJSON = genericToJSON messageOptions
+  toEncoding = genericToEncoding messageOptions
 
 instance FromJSON UserMessage where
-  parseJSON = recordParseJSON
+  parseJSON = genericParseJSON messageOptions
 
 -- | 文本内容的用户消息。
 userMessage :: Timestamp -> Text -> Message c
-userMessage at text = MUser UserMessage{content = UserText text, timestamp = at}
+userMessage at text = MUser UserMessage{userContent = UserText text, timestamp = at}
 
 --------------------------------------------------------------------------------
 -- 助手消息
@@ -264,7 +274,7 @@ userMessage at text = MUser UserMessage{content = UserText text, timestamp = at}
 
 -- | 一次模型响应，或由一次运行失败生成的替代消息。
 data AssistantMessage = AssistantMessage
-  { content :: [AssistantContent]
+  { assistantContent :: [AssistantContent]
   , api :: Api
   , provider :: ProviderId
   , model :: Text
@@ -294,17 +304,17 @@ data AssistantMessage = AssistantMessage
   deriving stock (Eq, Show, Generic)
 
 instance ToJSON AssistantMessage where
-  toJSON = recordToJSON
-  toEncoding = recordToEncoding
+  toJSON = genericToJSON messageOptions
+  toEncoding = genericToEncoding messageOptions
 
 instance FromJSON AssistantMessage where
-  parseJSON = recordParseJSON
+  parseJSON = genericParseJSON messageOptions
 
 -- | 最小的助手消息：给定内容、提供方与模型，零用量、正常结束，其余字段为空。
 assistantMessage :: Timestamp -> Api -> ProviderId -> Text -> [AssistantContent] -> AssistantMessage
 assistantMessage at api provider model content =
   AssistantMessage
-    { content
+    { assistantContent = content
     , api
     , provider
     , model
@@ -401,7 +411,7 @@ instance FromJSON DeferredHandle where
 data ToolResultMessage = ToolResultMessage
   { toolCallId :: Text
   , toolName :: Text
-  , content :: [ToolResultContent]
+  , toolResultContent :: [ToolResultContent]
   -- ^ 返回给模型的文本或图片。
   , details :: Maybe JsonValue
   -- ^ 供界面或日志使用的结构化细节，不发给模型。
@@ -417,11 +427,11 @@ data ToolResultMessage = ToolResultMessage
   deriving stock (Eq, Show, Generic)
 
 instance ToJSON ToolResultMessage where
-  toJSON = recordToJSON
-  toEncoding = recordToEncoding
+  toJSON = genericToJSON messageOptions
+  toEncoding = genericToEncoding messageOptions
 
 instance FromJSON ToolResultMessage where
-  parseJSON = recordParseJSON
+  parseJSON = genericParseJSON messageOptions
 
 -- | 工具调用其他工具的记录。结果不记录。
 data NestedToolCalls = NestedToolCalls
@@ -496,7 +506,7 @@ toolResultMessage at call content isError =
     ToolResultMessage
       { toolCallId = call.toolCallId
       , toolName = call.toolCallName
-      , content
+      , toolResultContent = content
       , details = Nothing
       , usage = Nothing
       , nestedCalls = Nothing
