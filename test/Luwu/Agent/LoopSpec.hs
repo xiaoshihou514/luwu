@@ -26,7 +26,7 @@ import Luwu.Ai.Model (Model (..), ThinkingLevel (..))
 import Luwu.Ai.Options (SimpleStreamOptions (..))
 import Luwu.Ai.Time (Milliseconds (..), Timestamp (..))
 import Luwu.Ai.Tool (Tool (..), ToolReference (..))
-import Luwu.Ai.Transcript (Context (..), TranscriptContext (messages), normalizeContext)
+import Luwu.Ai.Transcript (Context (..), normalizeContext)
 import Luwu.Ai.Usage (Usage (..), emptyUsage)
 import Luwu.Schema.Builders (Property (..), arr, defaultArrOptions, defaultObjectOptions, defaultStrOptions, obj, str)
 import Luwu.TestSupport
@@ -44,22 +44,6 @@ callsFor calls =
 -- | 一条正常的文本响应。
 replies :: Text -> [IO AssistantMessageEventStream]
 replies text = [doneWith (assistantOf [mkText text])]
-
--- | 请求的次数。
-requestCountOf :: Scripted c -> IO Int
-requestCountOf responses = length <$> readIORef responses.requestsSeen
-
--- | 各次请求收到的对话记录，按先后顺序。
-contextsOf :: Scripted c -> IO [[PlainMessage]]
-contextsOf responses = map (\transcript -> transcript.messages) . reverse <$> readIORef responses.requestsSeen
-
--- | 各次请求的模型，按先后顺序。
-modelsOf :: Scripted c -> IO [Model]
-modelsOf responses = reverse <$> readIORef responses.modelsSeen
-
--- | 各次请求的选项，按先后顺序。
-optionsOf :: Scripted c -> IO [SimpleStreamOptions]
-optionsOf responses = reverse <$> readIORef responses.optionsSeen
 
 -- | 事件里开始执行的工具调用编号。
 toolStartIds :: [AgentEvent c] -> [Text]

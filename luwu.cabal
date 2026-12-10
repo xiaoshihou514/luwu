@@ -116,7 +116,9 @@ test-suite test
   hs-source-dirs:   test
   main-is:          Main.hs
   other-modules:
+    Luwu.Agent.AgentSpec
     Luwu.Agent.LoopSpec
+    Luwu.Proxy.ProxySpec
     Luwu.Proxy.HttpSpec
     Luwu.TestSupport
   build-tool-depends: hspec-discover:hspec-discover >=2.10

@@ -14,7 +14,7 @@ module Luwu.Proxy (
 
   -- * 协议
   ProxyAssistantMessageEvent (..),
-  ProxyState,
+  ProxyState (..),
   initialProxyState,
   applyProxyEvent,
 ) where
@@ -394,7 +394,7 @@ readProxyStream options stateRef stream response = do
         Nothing -> pure buffer
         Just bytes -> do
           aborted <- maybe (pure False) isAborted options.proxySignal
-          when aborted (throwIO (userError "Request aborted by user"))
+          when aborted (throwIO (ProxyProtocol "Request aborted by user"))
           let Some text _undecodable decode' = decode bytes
               pieces = T.splitOn "\n" (buffer <> text)
           forM_ (init pieces) processLine

@@ -21,6 +21,10 @@ module Luwu.TestSupport (
   runOnce,
   runOnceWith,
   defaultLoopConfig,
+  requestCountOf,
+  contextsOf,
+  modelsOf,
+  optionsOf,
 ) where
 
 import Control.Exception (ErrorCall (..), throw, throwIO)
@@ -45,7 +49,7 @@ import Luwu.Ai.Message qualified as Message
 import Luwu.Ai.Model (Api (..), Model (..), ProviderId (..), ThinkingLevel (..))
 import Luwu.Ai.Options (SimpleStreamOptions)
 import Luwu.Ai.Time (Timestamp (..))
-import Luwu.Ai.Transcript (TranscriptContext)
+import Luwu.Ai.Transcript (TranscriptContext (messages))
 import Luwu.Schema.Builders (Property (..), defaultObjectOptions, defaultStrOptions, obj, str)
 import Prelude
 
@@ -163,6 +167,22 @@ echoTool =
     "Echo tool"
     echoParams
     (\_toolCallId params _signal _onUpdate -> pure (toolResult [mkText ("echoed: " <> params.value)]))
+
+-- | 请求的次数。
+requestCountOf :: Scripted c -> IO Int
+requestCountOf responses = length <$> readIORef responses.requestsSeen
+
+-- | 各次请求收到的对话记录，按先后顺序。
+contextsOf :: Scripted c -> IO [[PlainMessage]]
+contextsOf responses = map (\transcript -> transcript.messages) . reverse <$> readIORef responses.requestsSeen
+
+-- | 各次请求的模型，按先后顺序。
+modelsOf :: Scripted c -> IO [Model]
+modelsOf responses = reverse <$> readIORef responses.modelsSeen
+
+-- | 各次请求的选项，按先后顺序。
+optionsOf :: Scripted c -> IO [SimpleStreamOptions]
+optionsOf responses = reverse <$> readIORef responses.optionsSeen
 
 -- | 跑一次循环：没有已有的对话记录，循环用自己的中止信号。返回事件与产生的消息。
 runOnce :: AgentLoopConfig c -> [SomeTool] -> [Message c] -> Scripted c -> IO ([AgentEvent c], [Message c])
