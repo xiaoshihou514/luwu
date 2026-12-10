@@ -19,7 +19,7 @@ jobs:
       matrix:
         ghc: ["9.12.2", "9.6.7"]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - uses: haskell-actions/setup@v2
         id: setup
@@ -45,13 +45,15 @@ jobs:
     name: 格式
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - name: 安装 fourmolu
         run: |
           curl -sSfL https://github.com/fourmolu/fourmolu/releases/download/v0.21.1.0/fourmolu-0.21.1.0-linux-x86_64.zip -o fourmolu.zip
           unzip -q fourmolu.zip
-          install -m 755 fourmolu-0.21.1.0-linux-x86_64/fourmolu "$HOME/.local/bin/fourmolu"
+          mkdir -p "$HOME/.local/bin"
+          # 压缩包里二进制所在的目录名以发布为准，这里按文件名找。
+          find . -type f -name fourmolu -exec install -m 755 {} "$HOME/.local/bin/fourmolu" \;
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
 
       - name: 检查格式
