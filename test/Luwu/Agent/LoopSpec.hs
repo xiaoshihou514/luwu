@@ -826,7 +826,9 @@ spec = do
           callOptions =
             (optionsWith [runTool])
               { Luwu.Agent.Loop.context = AgentContext{messages = [], tools = []}
-              , Luwu.Agent.Loop.beforeToolCall = Just (\invocation _ -> map someToolName invocation.context.tools `shouldBe` [] >> pure Proceed)
+              , Luwu.Agent.Loop.beforeToolCall = Just \invocation _ -> do
+                  map someToolName invocation.context.tools `shouldBe` []
+                  pure Proceed
               }
       outcome <- runToolCall (call "echo" (withValue "a")) callOptions
       textOfOutcome outcome `shouldBe` "selected"
