@@ -178,6 +178,10 @@ data SimpleStreamOptions = SimpleStreamOptions
   -- ^ 发送前检查或替换请求体：返回替换后的载荷，@Nothing@ 保持不变。
   , onResponse :: Maybe (ProviderResponse -> Model -> IO ())
   -- ^ 每次收到 HTTP 响应后调用，包括错误响应与重试的响应。覆盖范围因提供方而异。
+  , onProviderStreamEvent :: Maybe (JsonValue -> Model -> IO ())
+  {- ^ 每个解析后的提供方流事件的观察者，在归一化之前调用。事件数据归适配器所有，只读；
+  只有明确支持的适配器才会调用它。
+  -}
   , headers :: Maybe ProviderHeaders
   , identity :: Maybe ClientIdentity
   -- ^ 请求如何标识调用方。
@@ -219,6 +223,7 @@ defaultSimpleStreamOptions =
     , env = Nothing
     , onPayload = Nothing
     , onResponse = Nothing
+    , onProviderStreamEvent = Nothing
     , headers = Nothing
     , identity = Nothing
     , timeoutMs = Nothing
