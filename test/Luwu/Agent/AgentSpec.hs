@@ -286,6 +286,7 @@ spec = do
                 pure stream
               _ -> doneWith (assistantOf [mkText "next"])
       agent <- newAgent (defaultOptions respond) :: IO (Agent ())
+      setRequestOptions agent defaultAgentRequestOptions{requestTimeoutMs = Just 5000}
       seen <- recordKinds agent
       started <- newEmptyMVar
       _ <- subscribe agent \event _ -> when (eventKind event == "message_start") (void (tryPutMVar started ()))
@@ -459,6 +460,7 @@ spec = do
   describe "请求" $ do
     it "把流选项转给流函数：缺省身份、会话标识、思考强度与当前运行的中止信号" $ do
       (agent, responses) <- newAgentWith [doneWith (assistantOf [mkText "done"])]
+      agentRequestOptions agent `shouldReturn` defaultAgentRequestOptions
       setSessionId agent (Just "session-1")
       setThinkingLevel agent Medium
       prompt agent (TextPrompt "Hello" [])
@@ -468,10 +470,44 @@ spec = do
           options.identity `shouldBe` Just defaultAgentIdentity
           options.sessionId `shouldBe` Just "session-1"
           options.reasoning `shouldBe` Just Medium
+          (options.maxTokens, options.temperature, options.timeoutMs, options.maxRetries)
+            `shouldBe` (Nothing, Nothing, Nothing, Nothing)
           case options.signal of
             Just signal -> Signal.isAborted signal `shouldReturn` False
             Nothing -> expectationFailure "没有收到中止信号"
         other -> expectationFailure ("期望一次请求，实际是 " ++ show (length other))
+
+    it "初始请求选项用于同一次运行的每轮，替换和清除只影响之后的运行" $ do
+      let initial = AgentRequestOptions (Just 900) (Just 0.25) (Just 7000) (Just 0)
+          later = defaultAgentRequestOptions{requestMaxRetries = Just 2}
+          toolCall = doneWith (assistantWith (Completed ToolUse) [toolCallOf "tool-1" "noop" []])
+          reply = doneWith (assistantOf [mkText "done"])
+      responses <- scripted [toolCall, reply, reply, reply]
+      agent <- newAgentWithRequestOptions initial (defaultOptions responses.scriptedFn) :: IO (Agent ())
+      agentRequestOptions agent `shouldReturn` initial
+      setTools agent [someTool (plainTool "noop")]
+      setMaxRetryDelayMs agent (Just 1200)
+      keys <- newIORef [Just "key-1", Just "key-2", Nothing, Just "key-4"]
+      setGetApiKey agent $ Just \_ -> atomicModifyIORef' keys \case
+        [] -> ([], Nothing)
+        key : rest -> (rest, key)
+      setFinishTurn agent (Just (\_ _ -> setRequestOptions agent later >> pure Nothing))
+      prompt agent (TextPrompt "first run" [])
+      agentRequestOptions agent `shouldReturn` later
+      reset agent
+      agentRequestOptions agent `shouldReturn` later
+      prompt agent (TextPrompt "after reset" [])
+      setRequestOptions agent defaultAgentRequestOptions
+      prompt agent (TextPrompt "after clearing" [])
+      optionsList <- optionsOf responses
+      [ (opts.maxTokens, opts.temperature, opts.timeoutMs, opts.maxRetries, opts.maxRetryDelayMs, opts.apiKey)
+        | opts <- optionsList
+        ]
+        `shouldBe` [ (Just 900, Just 0.25, Just 7000, Just 0, Just 1200, Just "key-1")
+                   , (Just 900, Just 0.25, Just 7000, Just 0, Just 1200, Just "key-2")
+                   , (Nothing, Nothing, Nothing, Just 2, Just 1200, Nothing)
+                   , (Nothing, Nothing, Nothing, Nothing, Just 1200, Just "key-4")
+                   ]
 
     it "设置里的身份逐字段覆盖缺省身份" $ do
       (agent, responses) <- newAgentWith [doneWith (assistantOf [mkText "done"])]
@@ -595,6 +631,71 @@ spec = do
       kinds `shouldSatisfy` not . elem "tool_execution_update"
       -- 工具自己报告的进度在结算之前发出，照常交付。
       rolesInState agent `shouldReturn` ["system", "user", "assistant", "toolResult", "assistant"]
+
+  describe "每次运行的轮数上限" $ do
+    it "只计实际模型轮，达到上限仍执行工具；续跑重新计数" $ do
+      let toolTurn callId = doneWith (assistantWith (Completed ToolUse) [toolCallOf callId "noop" []])
+          oldAssistant = MAssistant (assistantOf [mkText "old reply"])
+          injected = MAssistant (assistantOf [mkText "injected reply"])
+      (agent, responses) <- newAgentWith (map toolTurn ["1", "2", "3", "4"])
+      setMessages agent [userOf "old question", oldAssistant]
+      setTools agent [someTool (plainTool "noop")]
+      setTurnLimit agent (Just 2)
+      prompt agent (MessageBatch [userOf "injected question", injected, userOf "new question"])
+      requestCountOf responses `shouldReturn` 2
+      first <- agentState agent
+      toolResultsOf first.messages `shouldBe` [("1", "noop", False), ("2", "noop", False)]
+      first.errorMessage `shouldBe` Nothing
+      continueRun agent
+      requestCountOf responses `shouldReturn` 4
+      second <- agentState agent
+      toolResultsOf second.messages
+        `shouldBe` [("1", "noop", False), ("2", "noop", False), ("3", "noop", False), ("4", "noop", False)]
+      second.errorMessage `shouldBe` Nothing
+
+    forM_ [minBound, 0, 1] \limit ->
+      it ("上限 " <> show (limit :: Int) <> " 按一轮处理，仍执行收尾钩子且不消费队列") $ do
+        (agent, responses) <- newAgentWith [doneWith (assistantOf [mkText "done"])]
+        setTurnLimit agent (Just limit)
+        setFinishTurn agent $ Just \_ _ -> do
+          steer agent (userOf "steering")
+          followUp agent (userOf "follow-up")
+          pure (Just ContinueTurn)
+        prompt agent (TextPrompt "start" [])
+        requestCountOf responses `shouldReturn` 1
+        peekQueuedMessages agent `shouldReturn` [userOf "steering"]
+        clearSteeringQueue agent
+        peekQueuedMessages agent `shouldReturn` [userOf "follow-up"]
+
+    it "运行期间的改动留给下一次运行，重置不清除上限，Nothing 关闭上限" $ do
+      let reply text = doneWith (assistantOf [mkText text])
+      (agent, responses) <- newAgentWith (map reply ["change", "continue", "continue", "continue", "stop"])
+      setTurnLimit agent (Just 2)
+      setFinishTurn agent $ Just \turn _ -> case textsOf turn.message of
+        ["change"] -> setTurnLimit agent (Just 1) >> pure (Just ContinueTurn)
+        ["continue"] -> pure (Just ContinueTurn)
+        _ -> pure Nothing
+      prompt agent (TextPrompt "keep original limit" [])
+      requestCountOf responses `shouldReturn` 2
+      reset agent
+      prompt agent (TextPrompt "after reset" [])
+      requestCountOf responses `shouldReturn` 3
+      setTurnLimit agent Nothing
+      prompt agent (TextPrompt "after disabling limit" [])
+      requestCountOf responses `shouldReturn` 5
+      ((.errorMessage) <$> agentState agent) `shouldReturn` Nothing
+
+    it "未达上限时，收尾钩子可以提前结束，模型自然收尾也不会被迫继续" $ do
+      let toolCall = doneWith (assistantWith (Completed ToolUse) [toolCallOf "tool-1" "noop" []])
+      (agent, responses) <- newAgentWith [doneWith (assistantOf [mkText "done"]), toolCall]
+      setTools agent [someTool (plainTool "noop")]
+      setTurnLimit agent (Just 3)
+      prompt agent (TextPrompt "natural stop" [])
+      requestCountOf responses `shouldReturn` 1
+      setFinishTurn agent (Just (\_ _ -> pure (Just EndTurn)))
+      prompt agent (TextPrompt "early stop" [])
+      requestCountOf responses `shouldReturn` 2
+      ((.errorMessage) <$> agentState agent) `shouldReturn` Nothing
 
   describe "钩子与选项的转发" $ do
     it "finishTurn 经 Agent 的设置转发时，带着当前运行的中止信号与这一轮的上下文" $ do

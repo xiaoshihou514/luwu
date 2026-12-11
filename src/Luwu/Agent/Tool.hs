@@ -18,6 +18,7 @@ module Luwu.Agent.Tool (
   ToolResult (..),
   toolResult,
   errorToolResult,
+  terminating,
   ToolUpdate (..),
 
   -- * 工具
@@ -142,6 +143,14 @@ toolResult content =
 errorToolResult :: Text -> ToolResult
 errorToolResult message =
   (toolResult [mkText message]){details = Just emptyObjectValue, isError = True}
+
+{- | 将结果标记为建议在本批工具之后停下；其他字段不变。
+
+例如，交稿工具带标记、同批的查阅工具不带标记时，这批结果照常触发下一次模型请求。
+只有整批的最终结果都带标记，才省去这次请求；排队消息与收尾钩子的规则不变。
+-}
+terminating :: ToolResult -> ToolResult
+terminating result = result{terminate = True}
 
 {- | 工具在执行过程中报告部分结果的回调。只在这一次 @execute@ 期间有效：
 工具返回之后再调用没有效果。

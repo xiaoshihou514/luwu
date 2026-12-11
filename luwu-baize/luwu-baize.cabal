@@ -1,6 +1,6 @@
 cabal-version:      3.0
 name:               luwu-baize
-version:            0.2.0
+version:            0.2.1
 synopsis:           把白泽的聊天模型与流式提供方接入陆吾
 description:
   将白泽的模型目录、工具调用和事件流接入陆吾智能体循环，保留陆吾的对话记录与代理协议。

@@ -12,6 +12,7 @@ module Luwu.Schema.Builders (
   -- * 注解
   Annotations (..),
   defaultAnnotations,
+  withDescription,
 
   -- * 选项记录
   StrOptions (..),
@@ -25,12 +26,14 @@ module Luwu.Schema.Builders (
 
   -- * 构造器
   str,
+  strDesc,
   num,
   int,
   bool,
   nul,
   unknown,
   lit,
+  enumOf,
   oneOf,
   union,
   nullable,
@@ -84,6 +87,14 @@ defaultAnnotations =
     , deprecated = Nothing
     , defaultValue = Nothing
     }
+
+-- | 添加或替换说明，不改校验条件。布尔模式转换为接受同样输入的对象模式；其他非模式值原样保留，仍由校验器报错。
+withDescription :: Text -> Value -> Value
+withDescription text = \case
+  Object fields -> Object (KeyMap.insert "description" (String text) fields)
+  Bool True -> object ["description" .= text]
+  Bool False -> object ["description" .= text, "not" .= object []]
+  invalid -> invalid
 
 -- | 注解对应的键值对，'Nothing' 的不出现。
 annotationPairs :: Annotations -> [Pair]
@@ -205,6 +216,10 @@ str o =
           ]
     )
 
+-- | 只有说明、没有长度或格式约束的字符串模式。
+strDesc :: Text -> Value
+strDesc text = withDescription text (str defaultStrOptions)
+
 -- | 数值，可带上下界。
 num :: NumberOptions -> Value
 num o = object (["type" .= String "number"] <> numberPairs o)
@@ -240,11 +255,15 @@ unknown = object . annotationPairs
 lit :: Value -> Annotations -> Value
 lit value o = object (["const" .= value] <> annotationPairs o)
 
--- | 给定值之一（JSON 的 @enum@）。
-oneOf :: [Value] -> Annotations -> Value
-oneOf values o = object (["enum" .= values] <> annotationPairs o)
+-- | 给定值之一，生成 JSON Schema 的 @enum@；参数是值，不是子模式。
+enumOf :: [Value] -> Annotations -> Value
+enumOf values o = object (["enum" .= values] <> annotationPairs o)
 
--- | 给定 Schema 之一。
+-- | 'enumOf' 的旧名，保留与上游的兼容。不会生成 JSON Schema 的 @oneOf@。
+oneOf :: [Value] -> Annotations -> Value
+oneOf = enumOf
+
+-- | 至少满足一个给定的子模式，生成 JSON Schema 的 @anyOf@。
 union :: [Value] -> Annotations -> Value
 union schemas o = object (["anyOf" .= schemas] <> annotationPairs o)
 

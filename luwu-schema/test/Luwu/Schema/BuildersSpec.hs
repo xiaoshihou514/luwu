@@ -86,6 +86,21 @@ spec = describe "构造器" $ do
             defaultObjectOptions
     union [text, image] defaultAnnotations `shouldBe` object ["anyOf" .= [text, image]]
 
+  it "enumOf 生成枚举值，保留旧 oneOf 的结果" $ do
+    let values = [String "read", Number 2]
+        expected = object ["enum" .= values, "description" .= String "模式"]
+        annotations = defaultAnnotations{description = Just "模式"}
+    enumOf values annotations `shouldBe` expected
+    oneOf values annotations `shouldBe` expected
+
+  it "说明简写保留现有约束，也可以给布尔模式加说明" $ do
+    strDesc "路径" `shouldBe` object ["type" .= String "string", "description" .= String "路径"]
+    withDescription "新说明" (str defaultStrOptions{strAnnotations = described, minLength = Just 1})
+      `shouldBe` object ["type" .= String "string", "minLength" .= (1 :: Int), "description" .= String "新说明"]
+    withDescription "允许" (Bool True) `shouldBe` object ["description" .= String "允许"]
+    withDescription "拒绝" (Bool False) `shouldBe` object ["not" .= object [], "description" .= String "拒绝"]
+    withDescription "错误值" Null `shouldBe` Null
+
   it "构造逐层校验的递归 Schema" $ do
     let tree =
           recursive

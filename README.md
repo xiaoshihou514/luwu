@@ -21,20 +21,20 @@
 
 代理的 HTTP 传输（依赖 `http-client-tls`）是 `luwu` 的子库 `luwu:proxy`。核心库不直接依赖 TLS。
 
-## 通过 Git 引入 0.2.0
+## 通过 Git 引入 0.2.1
 
-陆吾 `0.2.0` 从 [Git 标签 `v0.2.0`](https://github.com/xiaoshihou514/luwu/tree/v0.2.0) 分发。把下面一段加到你项目的 `cabal.project`，保留原有的 `packages` 字段。`.` 指仓库根目录的 `luwu` 包：
+陆吾 `0.2.1` 从 [Git 标签 `v0.2.1`](https://github.com/xiaoshihou514/luwu/tree/v0.2.1) 分发。把下面一段加到你项目的 `cabal.project`，保留原有的 `packages` 字段。`.` 指仓库根目录的 `luwu` 包：
 
 ```cabal
 source-repository-package
   type: git
   location: https://github.com/xiaoshihou514/luwu.git
-  tag: v0.2.0
+  tag: v0.2.1
   subdir: . luwu-ai luwu-schema
 ```
 
-在你项目的 `.cabal` 文件中添加 `build-depends: luwu ^>=0.2.0`，然后运行 `cabal update` 和 `cabal build`。
-如果要直接导入 `Luwu.Proxy.Http`，也声明 `luwu:proxy ^>=0.2.0`；直接导入 `luwu-ai` 或 `luwu-schema` 的模块时，同样需要声明对应的包。
+在你项目的 `.cabal` 文件中添加 `build-depends: luwu ^>=0.2.1`，然后运行 `cabal update` 和 `cabal build`。
+如果要直接导入 `Luwu.Proxy.Http`，也声明 `luwu:proxy ^>=0.2.1`；直接导入 `luwu-ai` 或 `luwu-schema` 的模块时，同样需要声明对应的包。
 需要锁定到具体提交时，可把 `tag` 的值换成该标签所指提交的完整哈希。
 
 推荐 GHC 9.12.4，无需额外的项目设置。使用 GHC 9.14 时，TLS 所需的
@@ -54,7 +54,7 @@ if impl(ghc == 9.14.*)
 source-repository-package
   type: git
   location: https://github.com/xiaoshihou514/baize.git
-  tag: v0.2.0
+  tag: v0.2.1
   subdir: baize-core baize-ai
 ```
 
@@ -84,6 +84,8 @@ main = do
 白泽返回延迟响应时，陆吾会收到终止状态与句柄；接入层不自动轮询。
 
 两个库的默认语言均为 `GHC2024`。用户自己的默认扩展仍由应用的包配置决定；记录字段没有改名，从两边直接导入同名类型时建议用限定导入。
+
+如果要同时使用陆吾的核心和对话类型，可以用 `import Luwu qualified as L`、`import Luwu.Ai qualified as AI` 两条导入，不必逐个导入消息、用量和时间模块；直接导入 `Luwu.Ai` 时仍需依赖 `luwu-ai`。若给模块写了导入列表，点号读取的字段也必须在作用域中，例如读取 `reply.usage.output` 要导入 `AssistantMessage (usage)` 和 `Usage (output)`。只导入类型名或写 `import … ()` 不会导入字段。
 
 ## 从仓库构建与测试
 
@@ -235,11 +237,35 @@ JSON Schema 和 `FromJSON` 是分别编写的，类型系统并不证明两者�
 以前直接调用 `prepare` 或构造 `Prepared` 的代码，请改用 `compileTool`、`prepareSome` 与 `executeSomePrepared`；
 读取已编译工具的资料请使用 `someToolName`、`someToolDeclaration` 等查询，不再通过 `withSomeTool` 取出原始执行函数。
 
+交稿一类的工具可以直接返回 `terminating (toolResult blocks)`，其中 `blocks` 是结果内容块，不必用同名的 `terminate` 字段做记录更新。只有**同一批的所有结果**都要求结束时，工具批次才不会触发下一次模型请求。若模型同时发出「读正文」和「提交」，仅提交结果带有标记不够；可让 `finishTurn` 在应用确认已提交后返回 `EndTurn`。批次结束提示不等于强制退出：排队消息或钩子仍可要求继续。
+
 ### 运行与并发
 
 智能体取得运行权、选择输入、消费续跑所需的队列，以及保存运行快照，发生在同一个内存事务里。
 线程取消后同样会清理运行态并唤醒等待者。事件在事务外按顺序交付；工具的部分结果在执行期间交付，
 不会攒到工具返回后才显示。事件回调可以排队或中止，但不能在当前运行的回调里等待该运行结束。
+
+并行模式不会替应用限制工具预算。同一批可同时发起多个读取，严格预算应在每次接受调用时用同一个原子计数器扣减，并在余量不足时拒绝；需要有顺序地处理时可选 `Sequential`。
+
+### 请求设置与轮数
+
+`newAgentWithRequestOptions` 可在创建时提供设置；也可在后续运行前调用：
+
+```haskell
+import Luwu qualified as L
+
+configure :: L.Agent c -> IO ()
+configure agent = do
+  L.setRequestOptions agent L.defaultAgentRequestOptions
+    { L.requestMaxTokens = Just 4096
+    , L.requestTemperature = Just 0.2
+    , L.requestTimeoutMs = Just 30000
+    , L.requestMaxRetries = Just 0
+    }
+  L.setTurnLimit agent (Just 6)
+```
+
+请求选项由实际流函数支持；`Nothing` 沿用提供方的默认值，重试次数 `Just 0` 表示不重试。轮数上限按每次提示或续跑重新计数；到达上限时，本轮的工具依然执行完，但不会再发下一次模型请求。`Nothing` 表示不限，非正数按一轮处理。两种设置都从下一次运行起生效，不会改变正在执行的运行。
 
 ### 事件与钩子
 
@@ -270,6 +296,7 @@ data AgentError = AgentBusy Text | NoMessagesToContinueFrom | CannotContinueFrom
 | 模块 | 内容 |
 | --- | --- |
 | `Luwu` | 统一再导出核心入口；运行时工具、HTTP 子库与白泽接入包需单独导入 |
+| `Luwu.Ai`（包 `luwu-ai`） | 统一再导出对话、内容块、模型、用量、时间戳和流式请求选项 |
 | `Luwu.Agent` | `Agent`：状态、事件订阅、提示与续跑、转向与追加队列、中止 |
 | `Luwu.Agent.Loop` | 智能体循环，以及单独运行一次工具调用的 `runToolCall` |
 | `Luwu.Agent.Config` | 循环的配置、各类钩子及其上下文 |
@@ -310,6 +337,7 @@ data AgentError = AgentBusy Text | NoMessagesToContinueFrom | CannotContinueFrom
   `RewriteArguments JsonValue`，并在执行前再次校验。若要修补或强制转换模型的原始输入，请用 `prepareArguments` 或模式本身。
 - **模式引擎的边界不同**。`luwu-schema` 覆盖 draft-7 的常用关键字，但不支持 `$dynamicRef`；正则由
   regex-tdfa 执行，不支持前瞻、后顾和 `\p` 等 ECMAScript 特性；也没有运行 pi-schema 的官方测试集。
+- **枚举和子模式不同**。`Luwu.Schema.Builders.enumOf` 生成 `enum`，其旧名 `oneOf` 仍可用；`union` 生成 `anyOf`，不是 JSON Schema 的 `oneOf`。字符串说明可用 `strDesc "正文标题"`，其他模式可用 `withDescription`。
 - **系统消息分段的顺序只在内存里保留**。`SectionUpdates` 是有序关联列表；序列化成 JSON 对象之后，键是排序过的。
 - **监听器总是被等到做完**。上游的监听器可以同步，也可以返回 Promise；这里 `AgentListener` 返回 `IO ()`，
   `prompt`、`waitForIdle` 会等所有监听器完成。

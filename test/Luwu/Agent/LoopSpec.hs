@@ -11,6 +11,7 @@ import Data.IORef
 import Data.Maybe (fromMaybe, mapMaybe)
 import Data.Text (Text)
 import Data.Text qualified as T
+import Luwu qualified
 import Luwu.Agent.Config
 import Luwu.Agent.Event
 import Luwu.Agent.Loop
@@ -698,10 +699,22 @@ spec = do
           map roleOf turnContext.newMessages `shouldBe` ["system", "user", "assistant", "toolResult"]
         Nothing -> expectationFailure "finishTurn 没有被调用"
 
+    it "terminating 只改终止标记，保留工具结果的其他字段" $ do
+      let result =
+            (errorToolResult "not ready")
+              { Luwu.Agent.Tool.details = Just (object ["reason" .= ("missing" :: Text)])
+              , Luwu.Agent.Tool.structuredContent = Just (object ["retry" .= True])
+              , Luwu.Agent.Tool.usage = Just emptyUsage
+              }
+          marked = Luwu.terminating result
+      marked `shouldBe` result{Luwu.Agent.Tool.terminate = True}
+      Luwu.terminating marked `shouldBe` marked
+
     it "一批工具的结果都要求停下时，循环在本批之后停下" $ do
-      let tool = customTool "echo" (\params _ -> pure (toolResult [mkText params.value]){Luwu.Agent.Tool.terminate = True})
+      let tool = customTool "echo" (\params _ -> pure (Luwu.terminating (toolResult [mkText params.value])))
       responses <- scripted (callsFor [("tool-1", "echo", [pair "value" "a"]), ("tool-2", "echo", [pair "value" "b"])] <> replies "never")
-      _ <- runOnce defaultLoopConfig [tool] [userOf "go"] responses
+      (_, messages) <- runOnce defaultLoopConfig [tool] [userOf "go"] responses
+      toolResultsOf messages `shouldBe` [("tool-1", "a", False), ("tool-2", "b", False)]
       requestCountOf responses `shouldReturn` 1
 
     it "被拦截的调用都要求停下时，循环停下" $ do
@@ -731,7 +744,10 @@ spec = do
       let tool =
             customTool
               "echo"
-              (\params _ -> pure (toolResult [mkText params.value]){Luwu.Agent.Tool.terminate = params.value == "first"})
+              ( \params _ -> do
+                  let result = toolResult [mkText params.value]
+                  pure (if params.value == "first" then Luwu.terminating result else result)
+              )
       responses <- scripted (callsFor [("tool-1", "echo", [pair "value" "first"]), ("tool-2", "echo", [pair "value" "second"])] <> replies "done")
       _ <- runOnce defaultLoopConfig [tool] [userOf "go"] responses
       requestCountOf responses `shouldReturn` 2

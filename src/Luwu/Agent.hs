@@ -11,6 +11,7 @@ module Luwu.Agent (
   AgentSettings (..),
   defaultSettings,
   newAgent,
+  newAgentWithRequestOptions,
 
   -- * 状态
   agentState,
@@ -23,6 +24,10 @@ module Luwu.Agent (
 
   -- * 设置
   agentSettings,
+  AgentRequestOptions (..),
+  defaultAgentRequestOptions,
+  agentRequestOptions,
+  setRequestOptions,
   setStreamFunction,
   setConvertToLlm,
   setTransformContext,
@@ -30,6 +35,7 @@ module Luwu.Agent (
   setBeforeToolCall,
   setAfterToolCall,
   setFinishTurn,
+  setTurnLimit,
   setPrepareRequest,
   setPrepareNextTurn,
   setPrepareNextTurnWithContext,
@@ -212,6 +218,33 @@ defaultOptions streamFunction =
     , settings = defaultSettings streamFunction
     }
 
+{- | 智能体转交给流函数的采样与请求控制选项。
+
+各字段的 @Nothing@ 保留流函数及其提供方的缺省行为，不由智能体补上统一缺省值。
+认证、中止信号、思考强度等仍由原有接口管理。
+-}
+data AgentRequestOptions = AgentRequestOptions
+  { requestMaxTokens :: Maybe Int
+  -- ^ 输出词元上限。
+  , requestTemperature :: Maybe Double
+  -- ^ 采样温度。
+  , requestTimeoutMs :: Maybe Int
+  -- ^ HTTP 请求超时（毫秒），不是整次智能体运行的时限。
+  , requestMaxRetries :: Maybe Int
+  -- ^ 提供方客户端的重试次数上限；@Just 0@ 明确关闭此项重试。
+  }
+  deriving stock (Eq, Show)
+
+-- | 不覆盖任何提供方缺省值。
+defaultAgentRequestOptions :: AgentRequestOptions
+defaultAgentRequestOptions =
+  AgentRequestOptions
+    { requestMaxTokens = Nothing
+    , requestTemperature = Nothing
+    , requestTimeoutMs = Nothing
+    , requestMaxRetries = Nothing
+    }
+
 --------------------------------------------------------------------------------
 -- 智能体
 --------------------------------------------------------------------------------
@@ -261,6 +294,8 @@ data AgentInternal c = AgentInternal
   , aiSteering :: PendingQueue c
   , aiFollowUp :: PendingQueue c
   , aiSettings :: AgentSettings c
+  , aiRequestOptions :: AgentRequestOptions
+  , aiTurnLimit :: Maybe Int
   }
 
 -- | 智能体。所有操作线程安全；一次只能有一个运行。
@@ -269,9 +304,13 @@ data Agent c = Agent
   , agentListeners :: TVar (ListenerRegistry c)
   }
 
--- | 创建智能体。
+-- | 以 'defaultAgentRequestOptions' 创建智能体。
 newAgent :: AgentOptions c -> IO (Agent c)
-newAgent options = do
+newAgent = newAgentWithRequestOptions defaultAgentRequestOptions
+
+-- | 创建智能体并设置初始请求选项。
+newAgentWithRequestOptions :: AgentRequestOptions -> AgentOptions c -> IO (Agent c)
+newAgentWithRequestOptions requestOptions options = do
   internal <-
     newTVarIO
       AgentInternal
@@ -280,6 +319,8 @@ newAgent options = do
         , aiSteering = emptyQueue options.steeringMode
         , aiFollowUp = emptyQueue options.followUpMode
         , aiSettings = options.settings
+        , aiRequestOptions = requestOptions
+        , aiTurnLimit = Nothing
         }
   registry <- newTVarIO ListenerRegistry{nextListenerId = 0, listeners = IntMap.empty}
   pure Agent{agentInternal = internal, agentListeners = registry}
@@ -340,6 +381,16 @@ modifyState agent f = modifyInternal agent (\internal -> internal{aiState = f in
 agentSettings :: Agent c -> IO (AgentSettings c)
 agentSettings agent = aiSettings <$> readInternal agent
 
+-- | 当前请求选项的快照。
+agentRequestOptions :: Agent c -> IO AgentRequestOptions
+agentRequestOptions agent = aiRequestOptions <$> readInternal agent
+
+{- | 整体替换请求选项。一次运行中的各轮沿用其开始时的选项；替换只影响之后发起的运行。
+'reset' 不清除这些选项。
+-}
+setRequestOptions :: Agent c -> AgentRequestOptions -> IO ()
+setRequestOptions agent value = modifyInternal agent (\internal -> internal{aiRequestOptions = value})
+
 -- | 替换设置。
 modifySettings :: Agent c -> (AgentSettings c -> AgentSettings c) -> IO ()
 modifySettings agent f = modifyInternal agent (\internal -> internal{aiSettings = f internal.aiSettings})
@@ -364,6 +415,15 @@ setAfterToolCall agent value = modifySettings agent (\s -> s{Luwu.Agent.afterToo
 
 setFinishTurn :: Agent c -> Maybe (FinishTurn c) -> IO ()
 setFinishTurn agent value = modifySettings agent (\s -> s{Luwu.Agent.finishTurn = value})
+
+{- | 限制每次运行的模型轮数。@Nothing@ 关闭上限（缺省）；非正数按一轮处理。
+
+提示和续跑分别从第一轮计数，不计入对话记录里的历史或注入的消息。替换只影响以后开始的运行；
+'reset' 不清除上限。达到上限时，当前一轮的工具和 'setFinishTurn' 安装的钩子照常执行，
+然后结束运行，不再轮询队列；即使钩子要求继续也一样。上限不会强制未到上限的运行继续。
+-}
+setTurnLimit :: Agent c -> Maybe Int -> IO ()
+setTurnLimit agent value = modifyInternal agent (\internal -> internal{aiTurnLimit = value})
 
 setPrepareRequest :: Agent c -> Maybe (PrepareRequest c) -> IO ()
 setPrepareRequest agent value = modifySettings agent (\s -> s{Luwu.Agent.prepareRequest = value})
@@ -642,6 +702,8 @@ snapshotForLoop agent internal skipInitialSteeringPoll = do
   skip <- newIORef skipInitialSteeringPoll
   let state = internal.aiState
       settings = internal.aiSettings
+      request = internal.aiRequestOptions
+  finish <- withTurnLimit internal.aiTurnLimit settings.finishTurn
   pure
     ( AgentContext{messages = state.messages, tools = state.tools}
     , AgentLoopConfig
@@ -649,7 +711,7 @@ snapshotForLoop agent internal skipInitialSteeringPoll = do
         , convertToLlm = settings.convertToLlm
         , transformContext = settings.transformContext
         , getApiKey = settings.getApiKey
-        , finishTurn = settings.finishTurn
+        , finishTurn = finish
         , prepareRequest = settings.prepareRequest
         , prepareNextTurn = case (settings.prepareNextTurnWithContext, settings.prepareNextTurn) of
             (Nothing, Nothing) -> Nothing
@@ -677,6 +739,10 @@ snapshotForLoop agent internal skipInitialSteeringPoll = do
               , Luwu.Ai.Options.sessionId = settings.sessionId
               , Luwu.Ai.Options.thinkingBudgets = settings.thinkingBudgets
               , Luwu.Ai.Options.transport = settings.transport
+              , Luwu.Ai.Options.maxTokens = request.requestMaxTokens
+              , Luwu.Ai.Options.temperature = request.requestTemperature
+              , Luwu.Ai.Options.timeoutMs = request.requestTimeoutMs
+              , Luwu.Ai.Options.maxRetries = request.requestMaxRetries
               , Luwu.Ai.Options.maxRetryDelayMs = settings.maxRetryDelayMs
               , Luwu.Ai.Options.identity = settings.identity
               , Luwu.Ai.Options.onPayload = settings.onPayload
@@ -686,6 +752,16 @@ snapshotForLoop agent internal skipInitialSteeringPoll = do
         }
     , settings.streamFunction
     )
+
+-- | 用本次运行独享的余量计数；底层循环对每个结束的模型轮只调用一次此钩子。
+withTurnLimit :: Maybe Int -> Maybe (FinishTurn c) -> IO (Maybe (FinishTurn c))
+withTurnLimit Nothing hook = pure hook
+withTurnLimit (Just limit) hook = do
+  remaining <- newIORef (max 1 limit)
+  pure $ Just \turn signal -> do
+    decision <- maybe (pure Nothing) (\finish -> finish turn signal) hook
+    atLimit <- atomicModifyIORef' remaining (\left -> (max 0 (left - 1), left <= 1))
+    pure (if atLimit then Just EndTurn else decision)
 
 --------------------------------------------------------------------------------
 -- 控制

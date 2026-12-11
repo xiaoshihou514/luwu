@@ -1,6 +1,6 @@
 cabal-version:      3.0
 name:               luwu
-version:            0.2.0
+version:            0.2.1
 synopsis:           通用智能体循环：由 pi-agent-core 移植的 Haskell 实现
 description:
   陆吾（luwu）是 @earendil-works/pi-agent-core 的 Haskell 移植：

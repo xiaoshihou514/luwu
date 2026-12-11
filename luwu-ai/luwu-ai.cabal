@@ -1,6 +1,6 @@
 cabal-version:      3.0
 name:               luwu-ai
-version:            0.2.0
+version:            0.2.1
 synopsis:           陆吾的对话、模型和流式事件类型
 description:
   消息、模型、流事件、转录辅助函数等类型与函数，来自 @earendil-works/pi-ai。
