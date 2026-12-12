@@ -2,7 +2,7 @@ module Luwu.Proxy.HttpSpec (spec) where
 
 import Control.Concurrent (MVar, newEmptyMVar, putMVar, takeMVar, tryPutMVar)
 import Control.Concurrent.Async (Async, cancel, waitCatch, withAsync)
-import Control.Exception (bracket, bracketOnError, finally, fromException, throwIO)
+import Control.Exception (bracket, bracketOnError, displayException, finally, fromException, throwIO)
 import Control.Monad (forM_, void, when)
 import Data.Aeson.KeyMap qualified as KeyMap
 import Data.ByteString (ByteString)
@@ -156,7 +156,9 @@ sampleBody = "{\"model\":\"m\"}"
 shouldEndWithAbort :: Async a -> Expectation
 shouldEndWithAbort action =
   waitCatch action >>= \case
-    Left exception -> fromException exception `shouldBe` Just HttpFetchAborted
+    Left exception -> do
+      fromException exception `shouldBe` Just HttpFetchAborted
+      displayException exception `shouldBe` "HTTP 请求已中止"
     Right _ -> expectationFailure "没有抛出异常"
 
 isInvalidUrl :: H.HttpException -> Bool

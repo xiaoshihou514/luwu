@@ -53,7 +53,8 @@ spec = do
       check validatorFalse (json "3") `shouldBe` False
 
     it "子模式位置上不是对象或布尔时编译失败" $
-      isLeft (compile defaultCompileOptions (json "{\"properties\":{\"a\":5}}")) `shouldBe` True
+      either (Just . compileErrorMessage) (const Nothing) (compile defaultCompileOptions (json "{\"properties\":{\"a\":5}}"))
+        `shouldBe` Just "模式必须是对象或布尔值，实际为 5"
 
     it "无法编译的正则让编译失败" $
       isLeft (compile defaultCompileOptions (json "{\"pattern\":\"a(?=b)\"}")) `shouldBe` True
@@ -62,16 +63,16 @@ spec = do
     it "README 的例子：缺字段、下界与多余字段各报一条" $ do
       validator <- compiled readSchema
       errorsOf validator "{\"offset\":0,\"extra\":true}"
-        `shouldBe` [ ("/extra", "additionalProperties", "unknown field")
-                   , ("/mode", "required", "missing")
-                   , ("/offset", "minimum", "expected >= 1")
-                   , ("/path", "required", "missing")
+        `shouldBe` [ ("/extra", "additionalProperties", "不允许此字段")
+                   , ("/mode", "required", "缺少必填字段")
+                   , ("/offset", "minimum", "数值不能小于 1")
+                   , ("/path", "required", "缺少必填字段")
                    ]
       check validator (json "{\"path\":\"a.txt\",\"mode\":\"text\",\"offset\":3}") `shouldBe` True
 
     it "类型不符时报告期望的类型与实际的类型" $ do
       validator <- compiled "{\"type\":\"integer\"}"
-      errorsOf validator "\"3\"" `shouldBe` [("", "type", "expected integer, got string")]
+      errorsOf validator "\"3\"" `shouldBe` [("", "type", "需要整数，实际为字符串")]
       check validator (json "3.0") `shouldBe` True
       check validator (json "3.5") `shouldBe` False
 
@@ -214,12 +215,14 @@ spec = do
       check validatorTree (json "{\"name\":\"a\",\"children\":[{\"children\":[]}]}") `shouldBe` False
 
     it "落空的 $ref：缺省让编译失败，RejectUnresolved 只让它所在之处失败" $ do
-      isLeft (compile defaultCompileOptions (json "{\"$ref\":\"#/nope\"}")) `shouldBe` True
+      let reason = "无法解析 $ref “#/nope”：找不到位置“#/nope”"
+      either (Just . compileErrorMessage) (const Nothing) (compile defaultCompileOptions (json "{\"$ref\":\"#/nope\"}"))
+        `shouldBe` Just reason
       validator <-
         orFail
           (compile defaultCompileOptions{unresolvedRefs = RejectUnresolved} (json "{\"type\":\"object\",\"properties\":{\"a\":{\"$ref\":\"#/nope\"}}}"))
       check validator (json "{\"b\":1}") `shouldBe` True
-      errorsOf validator "{\"a\":1}" `shouldBe` [("/a", "$ref", "unresolved reference #/nope")]
+      errorsOf validator "{\"a\":1}" `shouldBe` [("/a", "$ref", reason)]
 
   describe "coerce 与 parse" $ do
     it "README 的例子：数字字符串转成数；转不了的留在原地并报告" $ do

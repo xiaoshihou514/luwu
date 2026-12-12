@@ -209,14 +209,14 @@ resolveRef engine ref = do
   document <-
     if T.null name
       then Right engine.root
-      else maybe (Left ("there is no registered document " <> name)) Right (Map.lookup name engine.documents)
+      else maybe (Left ("未登记文档“" <> name <> "”")) Right (Map.lookup name engine.documents)
   -- 单独的 "#" 指向文档本身。
   if T.null fragment || fragment == "#"
     then Right document
     else
       if "/" `T.isPrefixOf` T.drop 1 fragment
-        then maybe (Left ("no such location " <> fragment)) Right (pointerInto document (T.drop 1 fragment))
-        else maybe (Left ("no anchor " <> T.drop 1 fragment)) Right (Map.lookup (T.drop 1 fragment) (Map.fromList (anchorSources document)))
+        then maybe (Left ("找不到位置“" <> fragment <> "”")) Right (pointerInto document (T.drop 1 fragment))
+        else maybe (Left ("找不到锚点“" <> T.drop 1 fragment <> "”")) Right (Map.lookup (T.drop 1 fragment) (Map.fromList (anchorSources document)))
  where
   (name, fragment) = T.breakOn "#" ref
 

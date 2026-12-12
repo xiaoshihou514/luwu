@@ -43,6 +43,7 @@ data HttpFetchAborted = HttpFetchAborted
 instance Exception HttpFetchAborted where
   toException = asyncExceptionToException
   fromException = asyncExceptionFromException
+  displayException HttpFetchAborted = "HTTP 请求已中止"
 
 {- | 基于 http-client 的 'FetchFunction'。
 

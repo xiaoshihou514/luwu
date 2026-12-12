@@ -33,7 +33,7 @@ data Draft = Draft202012 | Draft7
 data UnresolvedRefs
   = -- | 让 compile 失败。
     ThrowOnUnresolved
-  | -- | 把它编译成 @false@：只有该处的值校验失败，错误信息含 "unresolved reference"。
+  | -- | 把它编译成 @false@：只有该处的值校验失败，说明哪条引用无法解析。
     RejectUnresolved
   deriving (Eq, Ord, Show)
 
@@ -92,6 +92,6 @@ data CompileError
 -- | 编译失败的可读消息。
 compileErrorMessage :: CompileError -> Text
 compileErrorMessage = \case
-  MalformedSchema json -> "A schema must be an object or a boolean, got " <> json
-  UnresolvedRef ref where_ -> "Unresolved $ref " <> ref <> where_
-  InvalidPattern source reason -> "Invalid pattern " <> source <> ": " <> reason
+  MalformedSchema json -> "模式必须是对象或布尔值，实际为 " <> json
+  UnresolvedRef ref reason -> "无法解析 $ref “" <> ref <> "”：" <> reason
+  InvalidPattern source reason -> "无法编译正则“" <> source <> "”：" <> reason

@@ -56,14 +56,13 @@ import Luwu.Ai.Content (ToolCall (..), ToolResultContent, mkText)
 import Luwu.Ai.Json (JsonObject, JsonValue, emptyObject)
 import Luwu.Ai.Tool (ConstrainedSampling, Tool (..))
 import Luwu.Ai.Usage (Usage)
-import Luwu.Ai.Validation (formatValidationPath, prettyJson, validateToolArguments)
+import Luwu.Ai.Validation (formatValidationErrors, validateToolArguments)
 import Luwu.Schema (
   CoercingValidator,
   CompileError,
   CompileOptions (..),
   ParseResult (..),
   UnresolvedRefs (..),
-  ValidationError (..),
   compileCoercing,
   defaultCompileOptions,
   standardFormats,
@@ -288,7 +287,7 @@ data SomePrepared = forall p. SomePrepared (AgentTool p) CoercingValidator ToolC
 -}
 prepareSome :: SomeTool -> ToolCall -> IO (Either Text SomePrepared)
 prepareSome (SomeTool tool validator) modelCall
-  | modelCall.toolCallName /= tool.name = pure (Left ("Tool " <> modelCall.toolCallName <> " not found"))
+  | modelCall.toolCallName /= tool.name = pure (Left ("找不到工具“" <> modelCall.toolCallName <> "”"))
   | otherwise = do
       call <- case tool.prepareArguments of
         Nothing -> pure modelCall
@@ -303,13 +302,7 @@ rewriteSomeArguments arguments (SomePrepared tool validator call _) =
   case validate (validatorOf validator) arguments of
     Parsed checked -> Right (SomePrepared tool validator call checked)
     Invalid failures ->
-      Left $
-        "Validation failed for rewritten arguments of tool \""
-          <> tool.name
-          <> "\":\n"
-          <> T.intercalate "\n" ["  - " <> formatValidationPath fault.path <> ": " <> fault.message | fault <- failures]
-          <> "\n\nReceived arguments:\n"
-          <> prettyJson arguments
+      Left ("工具“" <> tool.name <> "”的改写后参数校验失败：\n" <> formatValidationErrors failures)
 
 -- | 交给 @execute@ 的调用：编号与名称来自模型，调用块里的参数是垫片修补之后的。
 somePreparedCall :: SomePrepared -> ToolCall
@@ -326,9 +319,9 @@ executeSomePrepared (SomePrepared tool _ call arguments) signal update =
     Left message ->
       pure
         ( errorToolResult
-            ( "工具 \""
+            ( "工具“"
                 <> tool.name
-                <> "\" 的参数通过了模式校验，"
+                <> "”的参数通过了模式校验，"
                 <> "却无法解码为工具需要的类型："
                 <> message
             )

@@ -130,8 +130,8 @@ data AgentError
 instance Exception AgentError where
   displayException = \case
     AgentBusy operation -> T.unpack operation
-    NoMessagesToContinueFrom -> "No messages to continue from"
-    CannotContinueFromAssistant -> "Cannot continue from message role: assistant"
+    NoMessagesToContinueFrom -> "无法续跑：没有可用的消息"
+    CannotContinueFromAssistant -> "无法续跑：对话记录以助手消息结束，且队列中没有可用的消息"
 
 --------------------------------------------------------------------------------
 -- 设置与选项
@@ -543,7 +543,7 @@ prompt agent input = do
  where
   busyPrompt =
     AgentBusy
-      "Agent is already processing a prompt. Use steer() or followUp() to queue messages, or wait for completion."
+      "智能体正在处理请求。可用 steer 或 followUp 将消息排队，或等当前运行结束。"
 
 -- | 文本提示成为一条用户消息：文字在前，图片在后。
 normalizePromptInput :: Timestamp -> Prompt c -> [Message c]
@@ -568,7 +568,7 @@ normalizePromptInput now = \case
 continueRun :: Agent c -> IO ()
 continueRun agent = runWithLifecycle agent busyContinue selectContinuation
  where
-  busyContinue = AgentBusy "Agent is already processing. Wait for completion before continuing."
+  busyContinue = AgentBusy "智能体正在运行，请等本次运行结束后再续跑。"
 
 -- | 从取得运行权时的那一份状态选择输入；只有成功取得运行权才会消耗排队消息。
 selectContinuation :: AgentInternal c -> Either AgentError (RunInput c, AgentInternal c)
@@ -601,7 +601,7 @@ reset agent = atomically do
           }
   writeTVar agent.agentInternal $! clearQueues internal{aiState = state}
  where
-  busyReset = AgentBusy "Agent is already processing. Wait for completion before resetting."
+  busyReset = AgentBusy "智能体正在运行，请等本次运行结束后再重置。"
 
 --------------------------------------------------------------------------------
 -- 运行的生命周期

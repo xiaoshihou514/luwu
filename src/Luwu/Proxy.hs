@@ -244,26 +244,28 @@ applyProxyEvent proxyEvent state = case proxyEvent of
 
   blockAt index
     | index < 0 || index >= length state.proxyPartial.assistantContent =
-        Left ("contentIndex " <> T.pack (show index) <> " 超出范围")
+        Left (indexOutOfRange index)
     | otherwise = Right (state.proxyPartial.assistantContent !! index)
 
   textBlock index =
     blockAt index >>= \case
       TextBlock block -> Right block
-      _ -> Left "Received text event for non-text content"
+      _ -> Left ("收到文本事件，但下标 " <> T.pack (show index) <> " 处不是文本块")
   thinkingBlock index =
     blockAt index >>= \case
       ThinkingBlock block -> Right block
-      _ -> Left "Received thinking event for non-thinking content"
+      _ -> Left ("收到思考事件，但下标 " <> T.pack (show index) <> " 处不是思考块")
   toolCallBlock index =
     blockAt index >>= \case
       ToolCallBlock block -> Right block
-      _ -> Left "Received toolcall event for non-toolCall content"
+      _ -> Left ("收到工具调用事件，但下标 " <> T.pack (show index) <> " 处不是工具调用块")
 
   replaceBlock index block content
     | index == length content = Right (content ++ [block])
     | index < length content = Right (take index content ++ [block] ++ drop (index + 1) content)
-    | otherwise = Left ("contentIndex " <> T.pack (show index) <> " 超出范围")
+    | otherwise = Left (indexOutOfRange index)
+
+  indexOutOfRange index = "内容下标 " <> T.pack (show index) <> " 超出范围"
 
   -- Object.assign：后来给出的字段覆盖已有的字段，没有给出的保持不变。
   mergeToolCall current incoming =
@@ -351,9 +353,9 @@ rejectionMessage :: HttpResponse -> IO Text
 rejectionMessage response = do
   body <- readAll response
   pure $ case decodeStrictText (decodeUtf8 body) of
-    Just (Object fields) | Just (String message) <- KeyMap.lookup "error" fields -> "Proxy error: " <> message
+    Just (Object fields) | Just (String message) <- KeyMap.lookup "error" fields -> "代理请求失败：" <> message
     _ ->
-      "Proxy error: "
+      "代理请求失败："
         <> T.pack (show (responseStatus response))
         <> " "
         <> responseStatusText response
@@ -394,7 +396,7 @@ readProxyStream options stateRef stream response = do
         Nothing -> pure buffer
         Just bytes -> do
           aborted <- maybe (pure False) isAborted options.proxySignal
-          when aborted (throwIO (ProxyProtocol "Request aborted by user"))
+          when aborted (throwIO (ProxyProtocol "代理请求已中止"))
           let Some text _undecodable decode' = decode bytes
               pieces = T.splitOn "\n" (buffer <> text)
           forM_ (init pieces) processLine
@@ -408,7 +410,7 @@ readProxyStream options stateRef stream response = do
     let partial =
           (proxyPartial state)
             { stopReason = Failed Errored
-            , Luwu.Ai.Message.errorMessage = Just "Connection closed by proxy server before the response completed"
+            , Luwu.Ai.Message.errorMessage = Just "代理服务器在响应结束前关闭了连接"
             }
     push stream (Error Errored partial)
  where

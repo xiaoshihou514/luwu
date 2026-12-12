@@ -148,6 +148,7 @@ spec = do
                    , "turn_start"
                    , "message_start"
                    , "message_end"
+                   , "request_start"
                    , "message_start"
                    , "message_end"
                    , "turn_end"
@@ -290,7 +291,7 @@ spec = do
       toolResultsOf messages
         `shouldBe` [
                      ( "tool-1"
-                     , "Tool call \"echo\" was not executed: the response hit the output token limit, so its arguments may be truncated. Re-issue the tool call with complete arguments."
+                     , "未执行工具“echo”：回复达到输出词元上限，参数可能已被截断。请用完整参数重新调用。"
                      , True
                      )
                    ]
@@ -315,7 +316,7 @@ spec = do
       readIORef executed `shouldReturn` False
       [failed | ToolExecutionEnd _ _ _ failed _ <- events] `shouldBe` [True]
       toolResultsOf messages
-        `shouldBe` [("tool-1", "Validation failed for rewritten arguments of tool \"echo\":\n  - value: missing\n\nReceived arguments:\n{}", True)]
+        `shouldBe` [("tool-1", "工具“echo”的改写后参数校验失败：\n  - value：缺少必填字段", True)]
 
     it "prepareArguments 在校验之前修补模型的原始参数" $ do
       executed <- newIORef []
@@ -417,7 +418,7 @@ spec = do
       _ <- runOnce defaultLoopConfig [someTool tool] [userOf "go"] responses
       readIORef overlapped `shouldReturn` True
 
-    it "顺序执行的一批调用中途被中止：后面的调用都得到 Operation aborted，循环继续" $ do
+    it "顺序执行的一批调用中途被中止：后面的调用都得到操作已中止，循环继续" $ do
       controller <- newAbortController
       executed <- newIORef []
       let tool =
@@ -435,7 +436,7 @@ spec = do
           )
       (events, messages) <- runOnceWith (Just controller) defaultLoopConfig{toolExecution = Sequential} [tool] [userOf "go"] responses
       readIORef executed `shouldReturn` ["first"]
-      toolResultsOf messages `shouldBe` [("tool-1", "echoed: first", False), ("tool-2", "Operation aborted", True), ("tool-3", "Operation aborted", True)]
+      toolResultsOf messages `shouldBe` [("tool-1", "echoed: first", False), ("tool-2", "操作已中止", True), ("tool-3", "操作已中止", True)]
       requestCountOf responses `shouldReturn` 2
       last (kindsOf events) `shouldBe` "agent_end"
 
@@ -460,9 +461,9 @@ spec = do
       (_, messages) <- runOnceWith (Just controller) config [tool] [userOf "go"] responses
       readIORef executed `shouldReturn` []
       toolResultsOf messages
-        `shouldBe` [ ("tool-1", "Operation aborted", True)
-                   , ("tool-2", "Operation aborted", True)
-                   , ("tool-3", "Operation aborted", True)
+        `shouldBe` [ ("tool-1", "操作已中止", True)
+                   , ("tool-2", "操作已中止", True)
+                   , ("tool-3", "操作已中止", True)
                    ]
 
     it "finishTurn 在工具结果消息之后、turn_end 之前被调用" $ do
@@ -479,6 +480,7 @@ spec = do
                        , "message_end"
                        , "message_start"
                        , "message_end"
+                       , "request_start"
                        , "message_start"
                        , "message_end"
                        , "tool_execution_start"
@@ -488,6 +490,7 @@ spec = do
                        , "finishTurn"
                        , "turn_end"
                        , "turn_start"
+                       , "request_start"
                        , "message_start"
                        , "message_end"
                        , "finishTurn"
@@ -577,6 +580,7 @@ spec = do
       let steeringMessage = userOf "steering" :: Message ()
       steering <- newIORef [steeringMessage]
       completed <- newIORef []
+      announced <- newIORef []
       let replacementModel = mockModel{Luwu.Ai.Model.modelId = "replacement", Luwu.Ai.Model.modelName = "replacement"}
           config =
             defaultLoopConfig
@@ -600,9 +604,13 @@ spec = do
               }
           sink event = case event of
             MessageEnd message -> modifyIORef' completed (message :)
+            RequestStart provider identifier -> modifyIORef' announced ((provider, identifier) :)
             _ -> pure ()
       responses <- scripted (replies "done")
-      produced <- runAgentLoop [userOf "prompt"] AgentContext{messages = [], tools = []} config sink Nothing responses.scriptedFn
+      produced <-
+        runAgentLoop [userOf "prompt"] AgentContext{messages = [], tools = []} config sink Nothing $ \model context options -> do
+          readIORef announced `shouldReturn` [(replacementModel.provider, "replacement")]
+          responses.scriptedFn model context options
       map roleOf produced `shouldBe` ["user", "user", "assistant"]
       models <- modelsOf responses
       map (\model -> model.modelId) models `shouldBe` ["replacement"]
@@ -766,7 +774,7 @@ spec = do
     it "对话记录为空时抛出异常" $ do
       responses <- scripted []
       agentLoopContinue AgentContext{messages = [], tools = []} defaultLoopConfig Nothing responses.scriptedFn
-        `shouldThrow` \exception -> exception == ErrorCall "Cannot continue: no messages in context"
+        `shouldThrow` \exception -> exception == ErrorCall "无法续跑：对话记录中没有消息"
 
     it "最后一条消息是助手消息时抛出异常" $ do
       responses <- scripted []
@@ -775,13 +783,13 @@ spec = do
         defaultLoopConfig
         Nothing
         responses.scriptedFn
-        `shouldThrow` \exception -> exception == ErrorCall "Cannot continue from message role: assistant"
+        `shouldThrow` \exception -> exception == ErrorCall "无法续跑：对话记录以助手消息结束"
 
     it "从已有的对话记录续跑：不为已有的消息发出事件" $ do
       responses <- scripted (replies "done")
       stream <- agentLoopContinue AgentContext{messages = [userOf "go" :: Message ()], tools = []} defaultLoopConfig Nothing responses.scriptedFn
       events <- streamToList stream
-      kindsOf events `shouldBe` ["agent_start", "turn_start", "message_start", "message_end", "turn_end", "agent_end"]
+      kindsOf events `shouldBe` ["agent_start", "turn_start", "request_start", "message_start", "message_end", "turn_end", "agent_end"]
       awaitResult stream `shouldReturn` [MAssistant (assistantOf [mkText "done"])]
 
     it "最后一条是自定义消息时也能续跑，由调用方负责它能转换成模型消息" $ do
@@ -815,10 +823,10 @@ spec = do
                   Just (\hookContext _ -> pure (if hookContext.args == object [pair "value" "blocked"] then Block (Just "nope") False else Proceed))
               }
       notFound <- runToolCall (call "missing" noArguments) callOptions
-      (notFound.outcomeIsError, textOfOutcome notFound) `shouldBe` (True, "Tool missing not found")
+      (notFound.outcomeIsError, textOfOutcome notFound) `shouldBe` (True, "找不到工具“missing”")
       invalid <- runToolCall (call "echo" noArguments) callOptions
       (invalid.outcomeIsError, textOfOutcome invalid)
-        `shouldBe` (True, "Validation failed for tool \"echo\":\n  - value: missing\n\nReceived arguments:\n{}")
+        `shouldBe` (True, "工具“echo”的参数校验失败：\n  - value：缺少必填字段")
       blockedOutcome <- runToolCall (call "echo" (withValue "blocked")) callOptions
       (blockedOutcome.outcomeIsError, textOfOutcome blockedOutcome) `shouldBe` (True, "nope")
       success <- runToolCall (call "echo" (withValue "fine")) callOptions
@@ -834,7 +842,7 @@ spec = do
               , Luwu.Agent.Loop.beforeToolCall = Just (\_ _ -> writeIORef hookCalled True >> pure Proceed)
               }
       outcome <- runToolCall (call "echo" (withValue "a")) callOptions
-      textOfOutcome outcome `shouldBe` "Operation aborted"
+      textOfOutcome outcome `shouldBe` "操作已中止"
       readIORef hookCalled `shouldReturn` False
 
     it "只用选项里的工具表查找；钩子仍看到原来的上下文" $ do
@@ -849,7 +857,7 @@ spec = do
       outcome <- runToolCall (call "echo" (withValue "a")) callOptions
       textOfOutcome outcome `shouldBe` "selected"
       missing <- runToolCall (call "echo" (withValue "a")) (callOptions{Luwu.Agent.Loop.tools = [], Luwu.Agent.Loop.context = AgentContext{messages = [], tools = [runTool]}})
-      (missing.outcomeIsError, textOfOutcome missing) `shouldBe` (True, "Tool echo not found")
+      (missing.outcomeIsError, textOfOutcome missing) `shouldBe` (True, "找不到工具“echo”")
 
     it "在工具执行期间交付部分结果，返回后忽略晚到的更新" $ do
       updates <- newIORef []

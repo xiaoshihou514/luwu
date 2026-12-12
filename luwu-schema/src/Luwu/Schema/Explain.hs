@@ -37,7 +37,7 @@ explain engine schema value = explainAt engine "" schema value
 
 explainAt :: Engine -> Text -> JsonSchema -> Value -> [ValidationError]
 explainAt engine path schema value = case schema of
-  Bool ok -> [failure path "false" "nothing is valid here" | not ok]
+  Bool ok -> [failure path "false" "此处不允许任何值" | not ok]
   Object obj
     | engine.options.draft == Draft7 && member "$ref" obj -> refErrors engine path obj value
     | otherwise ->
@@ -51,7 +51,7 @@ explainAt engine path schema value = case schema of
           , objectErrors engine path obj value
           , combinatorErrors engine path obj value
           ]
-  other -> [failure path "schema" ("malformed schema: " <> render other)]
+  other -> [failure path "schema" ("无效的模式：" <> render other)]
 
 -- | 在给定位置上，模式是否接受值。
 acceptsAt :: Engine -> Text -> JsonSchema -> Value -> Bool
@@ -66,7 +66,7 @@ refErrors :: Engine -> Text -> KeyMap Value -> Value -> [ValidationError]
 refErrors engine path obj value = case field "$ref" obj of
   Just (String ref) -> case resolveRef engine ref of
     Right target -> explainAt engine path target value
-    Left _ -> [failure path "$ref" ("unresolved reference " <> ref)]
+    Left reason -> [failure path "$ref" ("无法解析 $ref “" <> ref <> "”：" <> reason)]
   _ -> []
 
 typeErrors :: Text -> KeyMap Value -> Value -> [ValidationError]
@@ -78,16 +78,28 @@ typeErrors path obj value = case field "type" obj of
      in [failure path "type" (typeMessage expected actual) | not (typeMatches expected actual)]
 
 typeMessage :: [Text] -> Text -> Text
-typeMessage [one] actual = "expected " <> one <> ", got " <> actual
-typeMessage expected actual = "expected one of " <> T.intercalate ", " expected <> ", got " <> actual
+typeMessage [] actual = "未声明有效的类型，实际为" <> typeLabel actual
+typeMessage expected actual =
+  "需要" <> T.intercalate "或" (map typeLabel expected) <> "，实际为" <> typeLabel actual
+
+typeLabel :: Text -> Text
+typeLabel = \case
+  "object" -> "对象"
+  "array" -> "数组"
+  "string" -> "字符串"
+  "integer" -> "整数"
+  "number" -> "数值"
+  "boolean" -> "布尔值"
+  "null" -> "空值"
+  name -> "“" <> name <> "”"
 
 enumErrors :: Text -> KeyMap Value -> Value -> [ValidationError]
 enumErrors path obj value =
-  [ failure path "enum" ("expected one of " <> render (Array items))
+  [ failure path "enum" ("必须是以下值之一：" <> render (Array items))
   | Just (Array items) <- [field "enum" obj]
   , value `notElem` Vector.toList items
   ]
-    ++ [ failure path "const" ("expected " <> render constant)
+    ++ [ failure path "const" ("必须等于 " <> render constant)
        | Just constant <- [field "const" obj]
        , value /= constant
        ]
@@ -100,14 +112,14 @@ numberErrors path obj value = case value of
   check number (keyword, bound, relation) =
     if relation number then Nothing else Just (failure path keyword (expectation keyword bound))
   expectation keyword bound = case keyword of
-    "minimum" -> "expected >= " <> render (Number bound)
-    "maximum" -> "expected <= " <> render (Number bound)
-    "exclusiveMinimum" -> "expected > " <> render (Number bound)
-    _ -> "expected < " <> render (Number bound)
+    "minimum" -> "数值不能小于 " <> render (Number bound)
+    "maximum" -> "数值不能大于 " <> render (Number bound)
+    "exclusiveMinimum" -> "数值必须大于 " <> render (Number bound)
+    _ -> "数值必须小于 " <> render (Number bound)
   multipleErrors number = case field "multipleOf" obj of
     Just (Number divisor)
       | divisor > 0 ->
-          [failure path "multipleOf" ("expected a multiple of " <> render (Number divisor)) | not (isMultiple number divisor)]
+          [failure path "multipleOf" ("数值必须是 " <> render (Number divisor) <> " 的倍数") | not (isMultiple number divisor)]
     _ -> []
 
 -- | 数值关键字及其比较关系。
@@ -144,21 +156,21 @@ stringErrors engine path obj value = case value of
   _ -> []
  where
   lengthErrors text =
-    [ failure path "minLength" ("expected length >= " <> T.pack (show lowerBound))
+    [ failure path "minLength" ("字符串长度不能小于 " <> T.pack (show lowerBound))
     | Just lowerBound <- [intField "minLength" obj]
     , T.length text < lowerBound
     ]
-      ++ [ failure path "maxLength" ("expected length <= " <> T.pack (show upperBound))
+      ++ [ failure path "maxLength" ("字符串长度不能大于 " <> T.pack (show upperBound))
          | Just upperBound <- [intField "maxLength" obj]
          , T.length text > upperBound
          ]
   patternErrors text =
-    [ failure path "pattern" ("expected to match " <> source)
+    [ failure path "pattern" ("必须匹配正则“" <> source <> "”")
     | Just (String source) <- [field "pattern" obj]
     , not (matchesPattern engine source text)
     ]
   formatErrors text =
-    [ failure path "format" ("expected " <> name)
+    [ failure path "format" ("必须符合“" <> name <> "”格式")
     | Just (String name) <- [field "format" obj]
     , Just checkFormat <- [Map.lookup name engine.options.formats]
     , not (checkFormat text)
@@ -200,16 +212,16 @@ arrayErrors engine path obj value = case value of
       Just (Array schemas) -> Vector.length schemas
       _ -> 0
   countErrors items =
-    [ failure path "minItems" ("expected length >= " <> T.pack (show lowerBound))
+    [ failure path "minItems" ("数组至少需要 " <> T.pack (show lowerBound) <> " 项")
     | Just lowerBound <- [intField "minItems" obj]
     , Vector.length items < lowerBound
     ]
-      ++ [ failure path "maxItems" ("expected length <= " <> T.pack (show upperBound))
+      ++ [ failure path "maxItems" ("数组最多允许 " <> T.pack (show upperBound) <> " 项")
          | Just upperBound <- [intField "maxItems" obj]
          , Vector.length items > upperBound
          ]
   uniqueErrors items =
-    [ failure path "uniqueItems" "expected unique items"
+    [ failure path "uniqueItems" "数组项不能重复"
     | fromMaybe False (boolField "uniqueItems" obj)
     , length (nub (Vector.toList items)) < Vector.length items
     ]
@@ -218,10 +230,10 @@ arrayErrors engine path obj value = case value of
     Just containsSchema ->
       let matching = Vector.length (Vector.filter (acceptsAt engine path containsSchema) items)
           lowerBound = fromMaybe 1 (intField "minContains" obj)
-       in [ failure path "contains" ("expected at least " <> T.pack (show lowerBound) <> " matching items")
+       in [ failure path "contains" ("至少需要 " <> T.pack (show lowerBound) <> " 项符合子模式")
           | matching < lowerBound
           ]
-            ++ [ failure path "contains" ("expected at most " <> T.pack (show limit) <> " matching items")
+            ++ [ failure path "contains" ("最多允许 " <> T.pack (show limit) <> " 项符合子模式")
                | Just limit <- [intField "maxContains" obj]
                , matching > limit
                ]
@@ -247,7 +259,7 @@ objectErrors engine path obj value = case value of
       , key `KeyMap.member` members
       ]
   requiredErrors members =
-    [ failure (at (fromText name)) "required" "missing"
+    [ failure (at (fromText name)) "required" "缺少必填字段"
     | Just required <- [field "required" obj]
     , name <- stringsOf required
     , not (fromText name `KeyMap.member` members)
@@ -262,7 +274,7 @@ objectErrors engine path obj value = case value of
   additionalErrors members =
     concat
       [ case field "additionalProperties" obj of
-          Just (Bool False) -> [failure (at key) "additionalProperties" "unknown field"]
+          Just (Bool False) -> [failure (at key) "additionalProperties" "不允许此字段"]
           Just additionalSchema@(Object _) -> explainAt engine (at key) additionalSchema (memberValue members key)
           _ -> []
       | key <- KeyMap.keys members
@@ -275,18 +287,18 @@ objectErrors engine path obj value = case value of
       , key <- KeyMap.keys members
       ]
   countErrors members =
-    [ failure path "minProperties" ("expected >= " <> T.pack (show lowerBound) <> " properties")
+    [ failure path "minProperties" ("对象至少需要 " <> T.pack (show lowerBound) <> " 个字段")
     | Just lowerBound <- [intField "minProperties" obj]
     , KeyMap.size members < lowerBound
     ]
-      ++ [ failure path "maxProperties" ("expected <= " <> T.pack (show upperBound) <> " properties")
+      ++ [ failure path "maxProperties" ("对象最多允许 " <> T.pack (show upperBound) <> " 个字段")
          | Just upperBound <- [intField "maxProperties" obj]
          , KeyMap.size members > upperBound
          ]
   dependentErrors members =
     let
       missingErrors =
-        [ failure (at (fromText missing)) "dependentRequired" "missing"
+        [ failure (at (fromText missing)) "dependentRequired" ("存在字段“" <> name <> "”时必须提供此字段")
         | (name, requirement) <- dependenciesOf obj
         , Array required <- [requirement]
         , fromText name `KeyMap.member` members
@@ -309,7 +321,7 @@ objectErrors engine path obj value = case value of
             Set.toList (Set.fromList (map toText (KeyMap.keys members)) `Set.difference` evaluatedProperties engine path obj value)
        in concat
             [ case unevaluatedSchema of
-                Bool False -> [failure (path <> "/" <> escape name) "unevaluatedProperties" "unknown field"]
+                Bool False -> [failure (path <> "/" <> escape name) "unevaluatedProperties" "不允许此字段"]
                 Bool True -> []
                 _ -> explainAt engine (path <> "/" <> escape name) unevaluatedSchema (memberValue members (fromText name))
             | name <- unevaluated
@@ -336,7 +348,7 @@ combinatorErrors :: Engine -> Text -> KeyMap Value -> Value -> [ValidationError]
 combinatorErrors engine path obj value =
   concat
     [ concat [explainAt engine path item value | item <- listOf "allOf"]
-    , [ failure path "anyOf" "expected to match at least one branch"
+    , [ failure path "anyOf" "必须符合至少一个分支模式"
       | not (null anyBranches)
       , not (any (\item -> acceptsAt engine path item value) anyBranches)
       ]
@@ -344,10 +356,10 @@ combinatorErrors engine path obj value =
         [] -> []
         branches ->
           let matching = length (filter (\item -> acceptsAt engine path item value) branches)
-           in [ failure path "oneOf" (if matching == 0 then "expected to match exactly one branch" else "expected to match exactly one branch, but matched " <> T.pack (show matching))
+           in [ failure path "oneOf" ("必须恰好符合一个分支模式，实际符合 " <> T.pack (show matching) <> " 个")
               | matching /= 1
               ]
-    , [failure path "not" "expected not to match" | Just item <- [field "not" obj], acceptsAt engine path item value]
+    , [failure path "not" "不能符合指定的子模式" | Just item <- [field "not" obj], acceptsAt engine path item value]
     , conditional
     ]
  where

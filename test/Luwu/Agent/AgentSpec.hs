@@ -155,6 +155,7 @@ spec = do
                        , "turn_start"
                        , "message_start"
                        , "message_end"
+                       , "request_start"
                        , "message_start"
                        , "message_end"
                        , "turn_end"
@@ -193,6 +194,7 @@ spec = do
                        , "turn_start"
                        , "message_start"
                        , "message_end"
+                       , "request_start"
                        , "message_start"
                        , "message_end"
                        , "turn_end"
@@ -300,6 +302,7 @@ spec = do
                        , "turn_start"
                        , "message_start"
                        , "message_end"
+                       , "request_start"
                        , "message_start"
                        , "message_end"
                        , "turn_end"
@@ -337,12 +340,12 @@ spec = do
       let busy expected = \exception -> exception == AgentBusy expected
       (second :: Either AgentError ())
         `shouldSatisfy` either
-          (busy "Agent is already processing a prompt. Use steer() or followUp() to queue messages, or wait for completion.")
+          (busy "智能体正在处理请求。可用 steer 或 followUp 将消息排队，或等当前运行结束。")
           (const False)
       (continueAttempt :: Either AgentError ())
-        `shouldSatisfy` either (busy "Agent is already processing. Wait for completion before continuing.") (const False)
+        `shouldSatisfy` either (busy "智能体正在运行，请等本次运行结束后再续跑。") (const False)
       (resetAttempt :: Either AgentError ())
-        `shouldSatisfy` either (busy "Agent is already processing. Wait for completion before resetting.") (const False)
+        `shouldSatisfy` either (busy "智能体正在运行，请等本次运行结束后再重置。") (const False)
       putMVar gate ()
       wait run
       rolesInState agent `shouldReturn` ["user", "assistant"]
@@ -374,7 +377,7 @@ spec = do
         putMVar launch ()
         timeout 5_000_000 (readMVar started) `shouldReturn` Just ()
         timeout 5_000_000 (readMVar rejected)
-          `shouldReturn` Just (AgentBusy "Agent is already processing. Wait for completion before continuing.")
+          `shouldReturn` Just (AgentBusy "智能体正在运行，请等本次运行结束后再续跑。")
         peekQueuedMessages agent `shouldReturn` [userOf "second steering"]
         putMVar release ()
         wait first
@@ -404,7 +407,7 @@ spec = do
       seen <- recordKinds agent
       continueRun agent
       kindsSeen seen
-        `shouldReturn` ["agent_start", "turn_start", "message_start", "message_end", "turn_end", "agent_end"]
+        `shouldReturn` ["agent_start", "turn_start", "request_start", "message_start", "message_end", "turn_end", "agent_end"]
       contexts <- contextsOf responses
       case contexts of
         [_firstRequest, continuationRequest] -> continuationRequest `shouldBe` [userOf "pending question"]

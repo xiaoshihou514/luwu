@@ -13,6 +13,7 @@ import Luwu.Agent.Tool (ToolResult)
 import Luwu.Ai.Event (AssistantMessageEvent)
 import Luwu.Ai.Json (JsonValue)
 import Luwu.Ai.Message (AssistantMessage, Message, ToolResultMessage)
+import Luwu.Ai.Model (ProviderId)
 import Luwu.Ai.Time (Milliseconds)
 import Prelude
 
@@ -24,6 +25,8 @@ data AgentEvent c
     AgentEnd [Message c]
   | -- | 新的一轮：一次模型请求加上它的工具执行。
     TurnStart
+  | -- | 即将调用流函数：提供方和模型编号。每轮至多一次，不代表已收到回应，也不报告提供方内部重试。
+    RequestStart !ProviderId !Text
   | -- | 一轮结束：结束这一轮的助手消息，与这一轮产生的工具结果。
     TurnEnd AssistantMessage [ToolResultMessage]
   | -- | 一条消息开始：系统、用户、助手、工具结果消息都算。
@@ -42,12 +45,13 @@ data AgentEvent c
 -- | 事件的接收端。循环逐个事件调用它，并且等上一次调用返回后才交付下一个事件。
 type AgentEventSink c = AgentEvent c -> IO ()
 
--- | 事件类型的名字，与上游的 @type@ 字段一致。
+-- | 事件类型的名字。已有的类型与上游的 @type@ 字段一致；@request_start@ 是陆吾的扩展。
 eventKind :: AgentEvent c -> Text
 eventKind = \case
   AgentStart -> "agent_start"
   AgentEnd _ -> "agent_end"
   TurnStart -> "turn_start"
+  RequestStart{} -> "request_start"
   TurnEnd _ _ -> "turn_end"
   MessageStart _ -> "message_start"
   MessageUpdate _ _ -> "message_update"

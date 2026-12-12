@@ -173,8 +173,8 @@ runAgentLoopContinue context config sink externalSignal streamFn = do
 -- | 续跑的前提：有消息，且最后一条不是助手消息。
 ensureContinuable :: AgentContext c -> IO ()
 ensureContinuable context
-  | null context.messages = throwIO (ErrorCall "Cannot continue: no messages in context")
-  | endsWithAssistant context.messages = throwIO (ErrorCall "Cannot continue from message role: assistant")
+  | null context.messages = throwIO (ErrorCall "无法续跑：对话记录中没有消息")
+  | endsWithAssistant context.messages = throwIO (ErrorCall "无法续跑：对话记录以助手消息结束")
   | otherwise = pure ()
  where
   endsWithAssistant messages = case reverse messages of
@@ -486,6 +486,7 @@ streamAssistantResponse env streamFn state = do
   resolvedApiKey <- case config.getApiKey of
     Nothing -> pure Nothing
     Just getApiKey -> getApiKey config.model.provider
+  env.envEmit (RequestStart config.model.provider config.model.modelId)
   response <-
     streamFn
       config.model
@@ -584,9 +585,9 @@ failTruncated env toolCalls = do
     emitToolStart env call
     let notExecuted =
           errorToolResult
-            ( "Tool call \""
+            ( "未执行工具“"
                 <> call.toolCallName
-                <> "\" was not executed: the response hit the output token limit, so its arguments may be truncated. Re-issue the tool call with complete arguments."
+                <> "”：回复达到输出词元上限，参数可能已被截断。请用完整参数重新调用。"
             )
         outcome =
           Finalized
@@ -630,7 +631,7 @@ executeConcurrently env context message toolCalls = do
           aborted <- isAborted env.envSignal
           if aborted
             then do
-              let outcome = immediateOutcome call (errorToolResult "Operation aborted")
+              let outcome = immediateOutcome call (errorToolResult "操作已中止")
               emitToolEnd env outcome
               pure outcome
             else do
@@ -676,9 +677,9 @@ prepareToolCall :: Maybe (BeforeToolCall c) -> AbortSignal -> [SomeTool] -> Agen
 prepareToolCall beforeHook signal tools context requesting toolCall = do
   aborted <- isAborted signal
   if aborted
-    then pure (Immediate toolCall (errorToolResult "Operation aborted"))
+    then pure (Immediate toolCall (errorToolResult "操作已中止"))
     else case find ((== toolCall.toolCallName) . someToolName) tools of
-      Nothing -> pure (Immediate toolCall (errorToolResult ("Tool " <> toolCall.toolCallName <> " not found")))
+      Nothing -> pure (Immediate toolCall (errorToolResult ("找不到工具“" <> toolCall.toolCallName <> "”")))
       Just tool -> do
         prepared <- try (prepareSome tool toolCall >>= evaluate)
         case prepared of
@@ -708,7 +709,7 @@ prepareToolCall beforeHook signal tools context requesting toolCall = do
         Right before -> do
           abortedAgain <- isAborted signal
           if abortedAgain
-            then pure (Immediate toolCall (errorToolResult "Operation aborted"))
+            then pure (Immediate toolCall (errorToolResult "操作已中止"))
             else case before of
               Proceed -> pure (Ready somePrepared)
               RewriteArguments arguments -> do

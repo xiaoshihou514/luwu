@@ -97,6 +97,7 @@ test-suite test
   other-modules:
     Luwu.Agent.AgentSpec
     Luwu.Agent.LoopSpec
+    Luwu.Agent.ToolSpec
     Luwu.Proxy.ProxySpec
     Luwu.Proxy.HttpSpec
     Luwu.TestSupport
@@ -120,6 +121,19 @@ executable luwu-example
   import:           shared
   hs-source-dirs:   example
   main-is:          Main.hs
+  build-depends:
+    , aeson >=2.2.5.1 && <2.4
+    , base >=4.20 && <5
+    , luwu
+    , luwu-ai ^>=0.2.0
+    , luwu-schema ^>=0.2.0
+    , text >=2.0 && <2.2
+  ghc-options:      -threaded
+
+executable luwu-submit-example
+  import:           shared
+  hs-source-dirs:   example
+  main-is:          Submit.hs
   build-depends:
     , aeson >=2.2.5.1 && <2.4
     , base >=4.20 && <5

@@ -127,7 +127,7 @@ data BeforeToolCallDecision
 
 -- | 拦截时没有给出说明所用的默认文本。
 blockedReason :: Text
-blockedReason = "Tool execution was blocked"
+blockedReason = "工具执行已被阻止"
 
 {- | 在参数校验之后、工具执行之前调用。拦截后的结果可以带上 @terminate@，参与"整批都要求停下才停下"的规则。
 钩子收到中止信号，并自行负责尊重它。

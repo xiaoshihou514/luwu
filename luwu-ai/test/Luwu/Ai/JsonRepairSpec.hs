@@ -1,6 +1,6 @@
 module Luwu.Ai.JsonRepairSpec (spec) where
 
-import Data.Aeson (Value (..), decodeStrictText)
+import Data.Aeson (Value (..), decodeStrictText, eitherDecodeStrictText)
 import Data.Maybe (fromJust)
 import Data.Text (Text)
 import Data.Text qualified as T
@@ -45,7 +45,9 @@ spec = do
       let raw = "{\"action\":\"apply\",\"actions\":[{\"kind\":\"seek\",\"time\":.5}]}"
           (arguments, argumentsError) = parsed (Just raw)
       arguments `shouldBe` json "{}"
-      argumentsError `shouldSatisfy` maybe False (\message -> "\n\nReceived arguments:\n" `T.isInfixOf` message)
+      case eitherDecodeStrictText raw :: Either String Value of
+        Left reason -> argumentsError `shouldBe` Just ("无法解析为 JSON：" <> T.pack reason <> "\n\n参数原文预览：\n" <> raw)
+        Right _ -> expectationFailure "测试参数应当不是合法的 JSON"
 
     it "被截断的 JSON 不被补全" $ do
       let raw = "{\"kind\":\"seek\",\"clipId\":\"clip-fl"
@@ -53,6 +55,12 @@ spec = do
       arguments `shouldBe` json "{}"
       argumentsError `shouldSatisfy` maybe False (\message -> raw `T.isSuffixOf` message)
 
-    it "不是对象的 JSON 被拒绝" $
-      parsed (Just "[1,2]")
-        `shouldBe` (json "{}", Just "Tool arguments must be a JSON object\n\nReceived arguments:\n[1,2]")
+    it "解析长文本失败时只展示有上限的原文预览" $ do
+      let raw = "{\"body\":\"" <> T.replicate 4096 "长" <> "未闭合的末尾"
+          (arguments, argumentsError) = parsed (Just raw)
+      arguments `shouldBe` json "{}"
+      argumentsError `shouldSatisfy` maybe False (T.isSuffixOf ("参数原文预览：\n" <> T.take 256 raw <> "…"))
+      argumentsError `shouldSatisfy` maybe False (not . T.isInfixOf "未闭合的末尾")
+
+    it "合法但顶层不是对象的 JSON 被拒绝，不回显原文" $
+      parsed (Just "[1,2]") `shouldBe` (json "{}", Just "工具参数必须是 JSON 对象")

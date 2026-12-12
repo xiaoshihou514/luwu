@@ -3,12 +3,14 @@
 
 module Main (main) where
 
+import Baize.Abort qualified as Baize
 import Baize.Api qualified as Baize
 import Baize.Diagnostic qualified as Baize
+import Baize.EventStream qualified as Baize
 import Baize.Faux qualified as Faux
 import Baize.Models qualified as Models
 import Baize.Types qualified as Baize
-import Control.Exception (finally)
+import Control.Exception (finally, toException)
 import Data.Aeson (FromJSON, Value (..))
 import Data.Aeson.KeyMap qualified as KeyMap
 import Data.IORef (modifyIORef', newIORef, readIORef)
@@ -199,7 +201,7 @@ main = hspec $ around_ withDeadline $ describe "陆吾的白泽适配" do
       case reverse rest of
         Error Message.Aborted final : _ -> do
           final.stopReason `shouldBe` Message.Failed Message.Aborted
-          final.errorMessage `shouldBe` Just "Request was aborted"
+          final.errorMessage `shouldBe` Just (Baize.errorMessageOf (toException (Baize.Aborted Nothing)))
           let partialText = textOf final
           partialText `shouldSatisfy` Text.isPrefixOf "abcd"
           fullText `shouldSatisfy` Text.isPrefixOf partialText

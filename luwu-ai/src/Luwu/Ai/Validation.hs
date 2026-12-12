@@ -7,6 +7,7 @@
 module Luwu.Ai.Validation (
   validateToolArguments,
   validationFailedMessage,
+  formatValidationErrors,
   formatValidationPath,
   prettyJson,
 ) where
@@ -33,32 +34,35 @@ import Prelude
 validateToolArguments :: CoercingValidator -> Tool -> ToolCall -> Either Text JsonValue
 validateToolArguments validator _tool toolCall
   | Just argumentsError <- toolCall.argumentsError =
-      Left ("Invalid arguments for tool \"" <> toolCall.toolCallName <> "\": " <> argumentsError)
+      Left ("工具“" <> toolCall.toolCallName <> "”的参数解析失败：" <> argumentsError)
   | otherwise = case parse validator (Object toolCall.toolCallArguments) of
       Parsed value -> Right value
       Invalid errs -> Left (validationFailedMessage toolCall errs)
 
--- | 校验失败的说明：逐条列出失败之处，其后附上收到的参数。
+-- | 校验失败的说明：只列失败路径与原因，不回显模型已发出的参数。
 validationFailedMessage :: ToolCall -> [ValidationError] -> Text
 validationFailedMessage toolCall errs =
-  "Validation failed for tool \""
+  "工具“"
     <> toolCall.toolCallName
-    <> "\":\n"
-    <> T.intercalate "\n" ["  - " <> formatValidationPath err.path <> ": " <> err.message | err <- errs]
-    <> "\n\nReceived arguments:\n"
-    <> prettyJson (Object toolCall.toolCallArguments)
+    <> "”的参数校验失败：\n"
+    <> formatValidationErrors errs
+
+-- | 把各条校验错误排成一份带路径的清单。
+formatValidationErrors :: [ValidationError] -> Text
+formatValidationErrors errs =
+  T.intercalate "\n" ["  - " <> formatValidationPath err.path <> "：" <> err.message | err <- errs]
 
 {- | 把错误路径（JSON Pointer，@""@ 表示值本身）转成模型看到的点分路径：@/edits/0/oldText@ 变成
 @edits.0.oldText@。
 -}
 formatValidationPath :: Text -> Text
 formatValidationPath pointer
-  | T.null pointer = "root"
+  | T.null pointer = "根值"
   | otherwise = T.intercalate "." (map unescape (T.splitOn "/" (T.drop 1 pointer)))
  where
-  unescape = T.replace "~1" "/" . T.replace "~0" "~"
+  unescape = T.replace "~0" "~" . T.replace "~1" "/"
 
-{- | 两空格缩进的 JSON，用于给模型回显参数（JavaScript 的 @JSON.stringify(value, null, 2)@）。
+{- | 两空格缩进的 JSON（类似 JavaScript 的 @JSON.stringify(value, null, 2)@）。
 对象的键按名字排序，数字的写法也可能略有不同（例如 @1.0@ 不会变成 @1@）。
 -}
 prettyJson :: Value -> Text

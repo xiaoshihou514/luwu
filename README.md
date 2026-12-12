@@ -233,11 +233,14 @@ executeSomePrepared :: SomePrepared -> AbortSignal -> ToolUpdate -> IO ToolResul
 钩子给出的替换值也要用同一个模式校验，然后才由工具的解码器转换为 `p`。调用者不能单独传入一个与工具无关的
 校验器，也不能伪造已校验的调用。`Params` 的 `Functor` 实例可复用模式和解码器，将解码成功的值映射到应用类型。
 JSON Schema 和 `FromJSON` 是分别编写的，类型系统并不证明两者接受完全相同的输入；解码失败时执行函数不会运行。
+如果执行函数只通过 `draft.title` 这类点号表达式读参数，GHC 可能推不出记录类型。可用 `jsonParams @Draft schema` 明确指定，或给参数标注类型。
 
 以前直接调用 `prepare` 或构造 `Prepared` 的代码，请改用 `compileTool`、`prepareSome` 与 `executeSomePrepared`；
 读取已编译工具的资料请使用 `someToolName`、`someToolDeclaration` 等查询，不再通过 `withSomeTool` 取出原始执行函数。
 
 交稿一类的工具可以直接返回 `terminating (toolResult blocks)`，其中 `blocks` 是结果内容块，不必用同名的 `terminate` 字段做记录更新。只有**同一批的所有结果**都要求结束时，工具批次才不会触发下一次模型请求。若模型同时发出「读正文」和「提交」，仅提交结果带有标记不够；可让 `finishTurn` 在应用确认已提交后返回 `EndTurn`。批次结束提示不等于强制退出：排队消息或钩子仍可要求继续。
+
+开发版的离线交卷示例可用 `cabal run luwu-submit-example` 运行：应用保管收稿结果，未交卷就催一次；整个尝试有总时限，再失败就用新智能体换备用模型。示例不调用在线模型，也不要求密钥。
 
 ### 运行与并发
 
@@ -271,6 +274,8 @@ configure agent = do
 
 事件是位置参数的代数数据类型，例如 `ToolExecutionEnd callId toolName result isError durationMs`；
 `eventKind` 给出与上游一致的类型名（`"tool_execution_end"`），便于对照日志和测试。
+开发版额外提供 `RequestStart provider modelId`（`"request_start"`）：在准备钩子、对话转换和密钥解析之后，真正调用流函数之前发出。可以拿它记录哪一轮正在等模型；它不包含请求正文或密钥、不代表已经收到响应，也不是重试通知。逐一匹配所有事件的应用升级时应增加此分支。
+提供方可能在同一次流函数调用内重试；用白泽时可以用 `setOnResponse` 记录实际收到的 HTTP 状态。如果连响应头都未收到，仍只能用请求开始时间和应用自己的计时来判断等待了多久。
 
 钩子的返回值也都是代数数据类型，不返回结构松散的对象：
 
@@ -290,6 +295,7 @@ data AgentError = AgentBusy Text | NoMessagesToContinueFrom | CannotContinueFrom
 
 循环内部的失败（模型报错、被中止、工具抛出异常）不向外抛，而是成为一条停止原因为 `Failed` 的助手消息，
 并照常发出 `turn_end` 与 `agent_end`。
+开发版中，陆吾生成的错误说明使用中文，外部服务、应用工具、解码器和系统异常给出的细节保留原文。按异常类型、停止原因或校验路径处理错误，不要比较整句文案。工具参数已经在对话记录中；校验失败时只列失败路径和原因，不再把整份参数重复发回模型。
 
 ## 模块
 

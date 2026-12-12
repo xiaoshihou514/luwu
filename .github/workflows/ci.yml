@@ -62,6 +62,10 @@ jobs:
         working-directory: dist-release/source
         run: cabal test all -j2 --ghc-options=-Werror --test-show-details=direct
 
+      - name: 运行离线交卷示例
+        working-directory: dist-release/source
+        run: cabal run exe:luwu-submit-example -j2 --ghc-options=-Werror
+
       - name: 构建 Haddock 文档
         if: matrix.ghc == '9.14.2'
         working-directory: dist-release/source

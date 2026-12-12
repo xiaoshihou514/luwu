@@ -224,14 +224,22 @@ spec = do
       (events, final) <- runProxy fetch
       map eventTag events `shouldBe` ["start", "error"]
       final.stopReason `shouldBe` Failed Errored
-      final.errorMessage `shouldBe` Just "Connection closed by proxy server before the response completed"
+      final.errorMessage `shouldBe` Just "代理服务器在响应结束前关闭了连接"
 
     it "服务器拒绝时，说明优先取响应体里的 error，否则是状态码与状态短语" $ do
       (_, final) <- runProxy (rejectingWith 403 "Forbidden" "{\"error\":\"nope\"}")
       final.stopReason `shouldBe` Failed Errored
-      final.errorMessage `shouldBe` Just "Proxy error: nope"
+      final.errorMessage `shouldBe` Just "代理请求失败：nope"
       (_, final') <- runProxy (rejectingWith 500 "Internal Server Error" "not json")
-      final'.errorMessage `shouldBe` Just "Proxy error: 500 Internal Server Error"
+      final'.errorMessage `shouldBe` Just "代理请求失败：500 Internal Server Error"
+
+    it "代理发来的结束错误保留远端文案" $ do
+      let message = "The provider failed to complete the request" :: Text
+          failure = object ["type" .= ("error" :: Text), "reason" .= Errored, "errorMessage" .= message, "usage" .= emptyUsage]
+      (_, fetch) <- respondingWith 64 (line startEvent <> line failure)
+      (events, final) <- runProxy fetch
+      map eventTag events `shouldBe` ["start", "error"]
+      final.errorMessage `shouldBe` Just message
 
     it "请求体含模型、对话记录与可序列化的选项；密钥与中止信号不发给服务器" $ do
       (seen, fetch) <- respondingWith 64 (line startEvent <> line (doneEvent Stop))
@@ -290,7 +298,7 @@ spec = do
           map eventTag remaining `shouldBe` ["error"]
           final <- awaitResult stream
           final.stopReason `shouldBe` Failed Aborted
-          final.errorMessage `shouldBe` Just "Request aborted by user"
+          final.errorMessage `shouldBe` Just "代理请求已中止"
         Nothing -> expectationFailure "期望先收到 start"
 
     it "分片边界切开多字节字符与换行符时仍然正确" $ do
@@ -345,5 +353,9 @@ spec = do
 
     it "协议不对时报告说明，而不是抛出异常" $ do
       case applyProxyEvent (ProxyTextDelta 3 "x") initial of
-        Left message -> message `shouldSatisfy` T.isInfixOf "超出范围"
+        Left message -> message `shouldBe` "内容下标 3 超出范围"
+        Right _ -> expectationFailure "期望协议错误"
+      thinking <- applyAll initial [ProxyThinkingStart 0]
+      case applyProxyEvent (ProxyTextDelta 0 "x") thinking of
+        Left message -> message `shouldBe` "收到文本事件，但下标 0 处不是文本块"
         Right _ -> expectationFailure "期望协议错误"

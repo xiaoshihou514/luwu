@@ -64,8 +64,8 @@ repairJson = T.pack . outside . T.unpack
 {- | 解析一次工具调用的完整参数。
 
 空文本或全是空白得到空对象；合法的 JSON 对象得到它本身，字符串字面量先按 @repairJson@ 修复。不是对象
-（数组、字符串、null 等）或解析失败时得到空对象和一段说明，供校验层报告给模型：错误信息、一个空行、
-@Received arguments:@ 这一行、模型发来的原文。
+（数组、字符串、null 等）或解析失败时得到空对象和一段说明。只有 JSON 无法解析时，才附上解析失败的原因和
+最多 256 个原文字符，供模型排查。
 -}
 parseToolCallArguments :: Maybe Text -> (JsonObject, Maybe Text)
 parseToolCallArguments Nothing = (emptyObject, Nothing)
@@ -73,10 +73,13 @@ parseToolCallArguments (Just text)
   | T.all isTrimSpace text = (emptyObject, Nothing)
   | otherwise = case parseJsonWithRepair text of
       Right (Object members) -> (members, Nothing)
-      Right _ -> rejected "Tool arguments must be a JSON object"
-      Left message -> rejected (T.pack message)
+      Right _ -> rejected "工具参数必须是 JSON 对象"
+      Left message -> rejected ("无法解析为 JSON：" <> T.pack message <> "\n\n参数原文预览：\n" <> preview)
  where
-  rejected message = (emptyObject, Just (message <> "\n\nReceived arguments:\n" <> text))
+  rejected message = (emptyObject, Just message)
+  preview =
+    let (prefix, rest) = T.splitAt 256 text
+     in if T.null rest then prefix else prefix <> "…"
 
 {- | 先按原文解析，失败时再按修复后的文本解析一次。修复没有改动文本时保留原来的错误，改动之后仍然解析
 失败时报告修复后文本的错误，与上游的 parseJsonWithRepair 一致。
