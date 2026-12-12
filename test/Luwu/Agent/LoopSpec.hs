@@ -608,9 +608,9 @@ spec = do
             _ -> pure ()
       responses <- scripted (replies "done")
       produced <-
-        runAgentLoop [userOf "prompt"] AgentContext{messages = [], tools = []} config sink Nothing $ \model context options -> do
+        runAgentLoop [userOf "prompt"] AgentContext{messages = [], tools = []} config sink Nothing $ \model transcript options -> do
           readIORef announced `shouldReturn` [(replacementModel.provider, "replacement")]
-          responses.scriptedFn model context options
+          responses.scriptedFn model transcript options
       map roleOf produced `shouldBe` ["user", "user", "assistant"]
       models <- modelsOf responses
       map (\model -> model.modelId) models `shouldBe` ["replacement"]

@@ -16,6 +16,7 @@ import Data.Text.IO qualified as TIO
 import GHC.Generics (Generic)
 import Luwu qualified as L
 import Luwu.Ai qualified as AI
+import Luwu.Ai.Model qualified as Model (Model (modelId))
 import Luwu.Schema.Builders qualified as S
 import System.Timeout (timeout)
 
@@ -65,8 +66,8 @@ attempt stream model = do
 
 main :: IO ()
 main = do
-  let primary = L.defaultModel{AI.modelId = "主模型"}
-      backup = L.defaultModel{AI.modelId = "备用模型"}
+  let primary = L.defaultModel{Model.modelId = "主模型"}
+      backup = L.defaultModel{Model.modelId = "备用模型"}
   first <- attempt script primary
   result <- maybe (attempt script backup) (pure . Just) first
   case result of
