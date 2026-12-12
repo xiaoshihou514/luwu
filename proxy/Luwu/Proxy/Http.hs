@@ -38,12 +38,15 @@ import Prelude
 （调用 'httpFetch' 或 'responseChunks' 的那个）收到这个异常，之后再读正文也抛它。
 -}
 data HttpFetchAborted = HttpFetchAborted
-  deriving (Eq, Show)
+  deriving (Eq)
+
+-- 部分 GHC 版本展示异步异常包装时走 Show，而不是调用内部异常的 displayException。
+instance Show HttpFetchAborted where
+  show HttpFetchAborted = "HTTP 请求已中止"
 
 instance Exception HttpFetchAborted where
   toException = asyncExceptionToException
   fromException = asyncExceptionFromException
-  displayException HttpFetchAborted = "HTTP 请求已中止"
 
 {- | 基于 http-client 的 'FetchFunction'。
 

@@ -4,8 +4,8 @@ index-state: 2026-12-10T07:26:53Z
 source-repository-package
   type: git
   location: https://github.com/xiaoshihou514/baize.git
-  -- 白泽 0.2.1；开发构建固定到提交，不随标签移动。
-  tag: 57539888f34f9c884816f21ad4e3b4674130157e
+  -- 本轮白泽开发版；固定到已推送的提交，不随分支移动。
+  tag: 7014e0811c64fef830153cce398a35ccd83e9720
   subdir: baize-core baize-ai
 
 -- 最新 TLS 使用的这两个 CBOR 包尚未声明支持 GHC 9.14 的 base 4.22。
